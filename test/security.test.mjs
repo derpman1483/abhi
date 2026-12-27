@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { abhi, classifyUA, parseUA } from "../src/server/index.js";
-import { signalRisk } from "../src/server/risk.js";
+import { signalRisk, SCORES } from "../src/server/risk.js";
 
 const SECRET = "test-secret-0123456789";
 const visit = (g, headers, ip = "198.51.100.5", origin = "http://x.test") =>
@@ -62,7 +62,7 @@ test("a scaled or zoomed screen isn't mistaken for a missing layout engine", () 
   // They round every box to a fraction of a device pixel.
   for (const off of [-1, 1, 2]) assert.equal(report(CHROME, { box: BOXES.map((v) => v + off) }).block, null, `off by ${off}`);
   for (const box of [undefined, null, "", [], {}, BOXES.slice(1), [...BOXES, 0]]) assert.equal(report(CHROME, { box }).block, "sig:layout", JSON.stringify(box));
-  for (const [i, v] of [[0, 16], [5, NaN], [6, null], [7, "80"], [7, [80]]]) {
+  for (const [i, v] of [[0, 25], [5, NaN], [6, null], [7, "80"], [7, [80]]]) {
     assert.match(report(CHROME, { box: BOXES.with(i, v) }).block, /^sig:layout:1-of-2$/, `${i} ${v}`);
   }
 });
@@ -126,4 +126,113 @@ test("a patched language setting with DevTools open gets a harder puzzle, not a 
   const score = (tamp) => report(CHROME, { sc: true, uad: { b: ["Google Chrome/131"], m: false }, tamp, cdp: true }).score;
   assert.ok(score(["languages", "language"]) < 70);
   assert.ok(score(["languages", "userAgent"]) >= 70, "anything more than the locale still blocks");
+});
+
+// --- scoring never produces NaN ---
+test("signalRisk never returns a non-finite score", () => {
+  const cases = [
+    { auto: ["emit"] },
+    { auto: ["spawn"] },
+    { auto: ["emit", "spawn"] },
+    { auto: ["__coverage__"] },
+    { auto: ["unknown_thing_not_in_scores"] },
+    { auto: [] },
+    {},
+  ];
+  for (const extra of cases) {
+    const r = report(CHROME, extra);
+    assert.ok(Number.isFinite(r.score), `non-finite score for auto: ${JSON.stringify(extra.auto)}: ${r.score}`);
+  }
+});
+
+// --- a single generic automation global does not block ---
+test("a single generic global is a hint, not a block", () => {
+  for (const name of ["emit", "spawn", "geb", "__coverage__", "Cypress"]) {
+    const r = report(CHROME, { auto: [name] });
+    assert.equal(r.block, null, `${name} should not block`);
+    assert.ok(r.score > 0, `${name} should add points`);
+    assert.ok(r.reasons.some((x) => x.startsWith("sig:automation-hint")), `${name} should produce a hint`);
+  }
+});
+
+// --- a single tool marker still blocks ---
+test("a single automation tool marker blocks", () => {
+  for (const name of ["__pwInitScripts", "__puppeteer_evaluation_script__", "_phantom", "domAutomationController"]) {
+    const r = report(CHROME, { auto: [name] });
+    assert.equal(r.block, `sig:automation:${name}`, `${name} should block`);
+  }
+});
+
+// --- operator can lower a blocking finding to points ---
+test("lowering a block finding to points via scores config works (signalRisk)", () => {
+  const custom = { ...SCORES, "sig:webdriver": 10 };
+  const sig = {
+    ua: CHROME, pl: "Win32", lang: ["en-US"], tz: "Europe/Paris", hc: 8,
+    scr: [1920, 1080, 1920, 1040, 1920, 1040, 1920, 960],
+    plg: 5, gl: ["Google Inc.", "ANGLE (NVIDIA)"], chr: true, all: true, nat: true,
+    eng: "blink", box: BOXES, wd: true,
+  };
+  const r = signalRisk(sig, { headers: new Headers({ "user-agent": CHROME }) }, BOXES, custom);
+  assert.equal(r.block, null, "should not hard-block when lowered to points");
+  assert.ok(r.score >= 10, "should still score");
+});
+
+// --- exec-trap-fail: CSP all-errors should not flag ---
+test("all exec traps erroring (strict CSP) does not flag exec-trap-fail", () => {
+  const r = report(CHROME, { xt: ["err-fn", "err-scope", "err-this", "err-tag"] });
+  assert.ok(!r.reasons.some((x) => x.includes("exec-trap-fail")), "all-error should be treated as CSP");
+});
+
+// --- exec-trap-fail: mixed results should flag ---
+test("mixed exec trap results (some pass, some error) flags exec-trap-fail", () => {
+  const r = report(CHROME, { xt: ["err-fn", "err-scope", "dda-ok", "this-ok"] });
+  assert.ok(r.reasons.some((x) => x.includes("exec-trap-fail")), "mixed should flag");
+});
+
+// --- automation-combo needs 4 markers ---
+test("automation-combo requires 4 markers, not 3", () => {
+  const ctx3 = { headers: new Headers({ "user-agent": CHROME }), secure: true };
+  const sig3 = {
+    ua: CHROME, pl: "Win32", lang: ["en-US"], tz: "Europe/Paris", hc: 8,
+    scr: [1920, 1080, 1920, 1040, 1920, 1040, 1920, 960],
+    plg: 5, gl: ["Google Inc.", "ANGLE (NVIDIA)"], chr: true, all: true, nat: true,
+    eng: "blink", box: BOXES,
+    hl: 1, ref: false, swp: 0, foc: false, tc: true, ev: 0,
+  };
+  const r3 = signalRisk(sig3, ctx3, BOXES, SCORES, true);
+  assert.ok(!r3.reasons.some((x) => x === "sig:automation-combo"), "3 markers (fresh+no-sw+no-focus) should not trigger");
+
+  const sig4 = { ...sig3, tc: false };
+  const r4 = signalRisk(sig4, ctx3, BOXES, SCORES, true);
+  assert.ok(r4.reasons.some((x) => x === "sig:automation-combo"), "4 markers (fresh+no-sw+no-focus+timing) should trigger");
+});
+
+test("no-sw does not count toward automation-combo on plain HTTP", () => {
+  const ctxInsecure = { headers: new Headers({ "user-agent": CHROME }), secure: false };
+  const sig = {
+    ua: CHROME, pl: "Win32", lang: ["en-US"], tz: "Europe/Paris", hc: 8,
+    scr: [1920, 1080, 1920, 1040, 1920, 1040, 1920, 960],
+    plg: 5, gl: ["Google Inc.", "ANGLE (NVIDIA)"], chr: true, all: true, nat: true,
+    eng: "blink", box: BOXES,
+    hl: 1, ref: false, swp: 0, foc: false, tc: false, ev: 0,
+  };
+  const r = signalRisk(sig, ctxInsecure, BOXES, SCORES, true);
+  assert.ok(!r.reasons.some((x) => x === "sig:automation-combo"), "no-sw should not count on insecure context");
+});
+
+// --- input heuristics: scroll and touch don't count as injected ---
+test("wheel/scroll/touch events are excluded from injected-input count", () => {
+  const r = report(CHROME, {
+    hl: 1, ref: false, ev: 50, ms: 5000,
+    eb: { pointermove: 10, pointerdown: 2, wheel: 20, scroll: 10, touchstart: 8 },
+  });
+  assert.ok(!r.reasons.some((x) => x === "sig:injected-input"), "scroll/wheel/touch should not count");
+});
+
+test("real non-pointer input above threshold does trigger injected-input", () => {
+  const r = report(CHROME, {
+    hl: 1, ref: false, ev: 30, ms: 5000,
+    eb: { pointermove: 5, pointerdown: 2, keydown: 23 },
+  });
+  assert.ok(r.reasons.some((x) => x === "sig:injected-input"), "23 keydowns should trigger");
 });

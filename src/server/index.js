@@ -30,7 +30,7 @@ import {
 } from "./crypto.js";
 import { clientKey, createRangeSet, isPrivateIP, networkKey, parseIP } from "./ip.js";
 import { renderChallenge } from "./page.js";
-import { createProbe } from "./probe.js";
+import { createProbe, createExecChallenge, createCSSChallenge, wrongCSS } from "./probe.js";
 import { createBlocked } from "./blocked.js";
 import { createShield, SHIELD_DEFAULTS } from "./shield.js";
 import { PROTECTION_LEVELS, PROTECTION_PRESETS } from "./protection.js";
@@ -371,6 +371,8 @@ export function abhi(input = {}) {
       : ctx.method === "GET" && ctx.headers.get("x-abhi-body") !== null ? sub.slice(0, sub.lastIndexOf("/")) : "";
     if (action === "/challenge") return widgetChallenge(ctx, key);
     if (action === "/verify") return verify(ctx, key);
+    if (action === "/turnstile") return verifyTurnstile(ctx, key);
+    if (sub === "/ts/w" && ctx.method === "GET") return cfg.turnstile ? serveTurnstileWidget(ctx) : json(404, { error: "not_found" });
     if (panel && sub === "/panel" && ctx.method === "GET") return showPanel(ctx, key);
     return new Reply("not found", { status: 404, headers: { "content-type": "text/plain" } });
   }
@@ -454,7 +456,59 @@ export function abhi(input = {}) {
       // The report is attacker-authored: wrong-typed fields must not be a 500.
       return fail(ctx, 403, "blocked", ["sig:malformed"], true, undefined, "env");
     }
-    if (srisk.block) return fail(ctx, 403, "blocked", srisk.reasons, true, undefined, "env");
+    if (srisk.block) {
+      emit("block-detail", ctx, { reasons: srisk.reasons, score: srisk.score, block: srisk.block,
+        sig: sig ? { tamp: sig.tamp, nat: sig.nat, rlm: sig.rlm, cdp: sig.cdp, auto: sig.auto, wd: sig.wd, all: sig.all, eng: sig.eng, swp: sig.swp, cct: sig.cct, xt: sig.xt, prf: sig.prf, obs: sig.obs, stk: sig.stk, tc: sig.tc, xr: sig.xr, cr: sig.cr, chr: sig.chr, scr: sig.scr, gl: sig.gl, glp: sig.glp, ptr: sig.ptr } : null });
+      return fail(ctx, 403, "blocked", srisk.reasons, true, undefined, "env");
+    }
+
+    // Exec challenge: the client must have eval'd the code snippet in a real DOM.
+    if (ch.ea && Array.isArray(ch.ea)) {
+      const xr = sig && sig.xr;
+      if (!Array.isArray(xr) || xr.length !== ch.ea.length) {
+        const em = cfg.scores["sig:exec-missing"];
+        srisk.reasons.push("sig:exec-missing");
+        if (em === "block") srisk.block ??= "sig:exec-missing"; else srisk.score += em || 0;
+      } else {
+        let wrong = 0;
+        for (let i = 0; i < ch.ea.length; i++) {
+          if (typeof xr[i] !== "number" || Math.abs(xr[i] - ch.ea[i]) > 5) wrong++;
+        }
+        if (wrong) {
+          const ew = cfg.scores["sig:exec-wrong"];
+          srisk.reasons.push(`sig:exec-wrong:${wrong}`);
+          if (ew === "block") srisk.block ??= `sig:exec-wrong:${wrong}`; else srisk.score += ew || 0;
+        }
+      }
+      if (srisk.block) {
+        emit("block-detail", ctx, { block: srisk.block, reasons: srisk.reasons,
+          expected: ch.ea, got: sig?.xr });
+        return fail(ctx, 403, "blocked", srisk.reasons, true, undefined, "env");
+      }
+    }
+
+    // CSS computation challenge: dynamic values that require a real CSS engine.
+    // Score-based, not hard-block: privacy browsers (Brave, Camoufox) add
+    // sub-pixel noise to getBoundingClientRect, so a few wrong answers don't
+    // necessarily mean a fake DOM. The cumulative score from getting ALL wrong
+    // (no CSS engine at all) is high enough to block combined with other signals.
+    if (ch.ca && Array.isArray(ch.ca)) {
+      const cr = sig && sig.cr;
+      const wrong = wrongCSS(ch.ca, cr);
+      if (wrong === ch.ca.length) {
+        srisk.reasons.push("sig:css-missing");
+        const v1 = cfg.scores["sig:css-missing"];
+        if (v1 === "block") srisk.block ??= "sig:css-missing"; else srisk.score += v1 || 0;
+      } else if (wrong > 0) {
+        srisk.reasons.push(`sig:css-wrong:${wrong}`);
+        const v2 = cfg.scores["sig:css-wrong"];
+        if (v2 === "block") srisk.block ??= `sig:css-wrong:${wrong}`; else srisk.score += v2 || 0;
+      }
+    }
+    if (srisk.block) {
+      emit("block-detail", ctx, { block: srisk.block, reasons: srisk.reasons });
+      return fail(ctx, 403, "blocked", srisk.reasons, true, undefined, "env");
+    }
 
     // Proof of work. Cheap structural checks first, then one scrypt per
     // sub-puzzle, bailing on the first bad one.
@@ -476,13 +530,25 @@ export function abhi(input = {}) {
     const tooFast = cfg.scores["pow:too-fast"];
     if (tooFast && rate > (48_000 * 1024) / (ch.n * ch.r)) {
       reasons.push("pow:too-fast");
-      score += tooFast === "block" ? Infinity : tooFast;
+      score += tooFast === "block" ? Infinity : (tooFast || 0);
     }
     const strikes = ctx.client ? (await store.get(`st:${ctx.client}`)) || 0 : 0;
     score += strikes * 10;
+    if (!Number.isFinite(score)) return fail(ctx, 403, "blocked", reasons, true, undefined, "env");
 
-    if (score >= cfg.thresholds.block) return fail(ctx, 403, "blocked", reasons, true, score, "env");
+    const hardBlock = !!srisk.block;
+    if (score >= cfg.thresholds.block || hardBlock) {
+      emit("score-block", ctx, { score, reasons, strikes,
+        sig: sig ? { tamp: sig.tamp, nat: sig.nat, rlm: sig.rlm, cdp: sig.cdp, auto: sig.auto, wd: sig.wd, all: sig.all, eng: sig.eng, ua: sig.ua?.slice(0,60), swp: sig.swp, cct: sig.cct, xt: sig.xt, prf: sig.prf, obs: sig.obs, stk: sig.stk, tc: sig.tc, xr: sig.xr, cr: sig.cr, ptr: sig.ptr, gl: sig.gl } : null });
+      return fail(ctx, 403, "blocked", reasons, true, score, "env");
+    }
     if (score >= cfg.thresholds.stepUp && ch.su < 1) {
+      if (cfg.turnstile && ch.k !== "widget") {
+        const ts = generateTurnstile();
+        const tsTok = await seal(key, "ts", { ...ts.answer, ct: body.t, nk: await bindHash(ctx), uh: await uaHash(ctx), exp: Date.now() + 120_000 });
+        emit("turnstile", ctx, { reasons, score });
+        return json(200, { ok: false, turnstile: { ...ts.client, k: tsTok } });
+      }
       const next = await issueChallenge(key, ctx, Math.min(2, ch.tier + 1), ch.sr, ch.su + 1, ch.k);
       emit("step-up", ctx, { reasons, score, tier: next.tier });
       return json(200, { ok: false, retry: next.client });
@@ -500,6 +566,124 @@ export function abhi(input = {}) {
     const token = await issueToken(key, ctx, ch.tier, ttl);
     const cookie = `${cfg.cookie}=${token}; Path=/; Max-Age=${ttl}; SameSite=Lax${ctx.https ? "; Secure" : ""}`;
     // In the body too, for the page to set itself: some CDNs strip Set-Cookie.
+    return json(200, { ok: true, cookie }, { "set-cookie": `${cookie}; HttpOnly` });
+  }
+
+  function serveTurnstileWidget(ctx) {
+    const n = b64u(randomBytes(16));
+    const html = `<!DOCTYPE html><html><head><meta charset=utf-8>
+<style nonce="${n}">
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:#0b0b0c;margin:0;padding:0}
+body{display:flex;align-items:center;justify-content:center;height:44px}
+.w{display:flex;align-items:center;gap:8px;background:#1a1a1e;outline:1px solid rgba(255,255,255,0.2);border:none;border-radius:4px;padding:8px 14px;cursor:pointer;user-select:none;transition:background .15s}
+.w:hover{background:#1c1c1f}
+.c{width:18px;height:18px;border:2px solid #555;border-radius:3px;display:flex;align-items:center;justify-content:center;transition:all .2s}
+.c.ok{background:#2ecc71;border-color:#27ae60}
+.c.ok::after{content:"";display:block;width:6px;height:11px;border:solid #fff;border-width:0 2.5px 2.5px 0;transform:rotate(45deg);margin-top:-2px}
+.c.spin{border:2px solid #333;border-top-color:#6cb4ee;border-radius:50%;animation:sp .6s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.l{color:#aaa;font-size:12px}
+</style></head><body>
+<div class="w" id="b" tabindex="0" role="checkbox" aria-checked="false" aria-label="verify you are human"><div class="c" id="k"></div><span class="l">verify you are human</span></div>
+<script nonce="${n}">
+var trail=[],b=document.getElementById("b"),k=document.getElementById("k"),done=false;
+function rec(e){if(!done&&e.isTrusted)trail.push([Math.round(e.clientX||0),Math.round(e.clientY||0),Math.round(e.timeStamp)])}
+document.addEventListener("pointermove",rec);
+document.addEventListener("pointerdown",rec);
+document.addEventListener("touchstart",function(e){if(!done&&e.isTrusted&&e.touches[0])trail.push([Math.round(e.touches[0].clientX),Math.round(e.touches[0].clientY),Math.round(e.timeStamp)])},{passive:true});
+function submit(){
+  if(done)return;done=true;
+  trail.push([b.offsetLeft+9,b.offsetTop+9,Math.round(performance.now())]);
+  k.className="c spin";b.setAttribute("aria-checked","true");
+  var p=new URLSearchParams(location.search),key=p.get("k"),pfx=p.get("pfx")||"/.abhi";
+  var json=JSON.stringify({k:key,trail:trail.slice(-80)});
+  var url=pfx+"/turnstile";
+  function send(g){return g?fetch(url+"/"+Math.random().toString(36).slice(2),{credentials:"same-origin",cache:"no-store",headers:{"x-abhi-body":json}}):fetch(url,{method:"POST",redirect:"manual",credentials:"same-origin",headers:{"content-type":"application/json"},body:json})}
+  function retry503(r,g,n){if(r.status!==503||n>=3)return r;var w=(+r.headers.get("retry-after")||1)*1000;return new Promise(function(ok){setTimeout(ok,w+Math.random()*500)}).then(function(){return send(g)}).then(function(r2){return retry503(r2,g,n+1)})}
+  function reset(){k.className="c";done=false;b.setAttribute("aria-checked","false")}
+  var useGet=false;
+  send(false).then(function(r){if(r.type==="opaqueredirect"||((r.status===403||r.status===405)&&!/json/.test(r.headers.get("content-type")))){useGet=true;return send(true)}return r}).then(function(r){return retry503(r,useGet,0)}).then(function(r){if(!/json/.test(r.headers.get("content-type"))){reset();parent.postMessage({_tsFail:1,reason:"server-error"},location.origin);return}return r.json().then(function(d){
+    if(d.ok){k.className="c ok";parent.postMessage({_tsOk:1,cookie:d.cookie},location.origin)}
+    else if(d.r==="retry"){reset()}
+    else{reset();parent.postMessage({_tsFail:1,reason:d.r},location.origin)}
+  })}).catch(function(){reset()});
+}
+b.addEventListener("click",submit);
+b.addEventListener("keydown",function(e){if(e.key===" "||e.key==="Enter"){e.preventDefault();submit()}});
+</script></body></html>`;
+    return new Reply(html, { status: 200, headers: {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": `default-src 'none'; script-src 'nonce-${n}'; style-src 'nonce-${n}'; connect-src 'self'; frame-ancestors 'self'`,
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+    }});
+  }
+
+  async function verifyTurnstile(ctx, key) {
+    if (!cfg.turnstile) return json(404, { error: "not_configured" });
+    if (!sameOrigin(ctx)) return json(403, { ok: false, r: "cross-origin" });
+    if (await overLimit(ctx, "rv", cfg.rateLimit.verifies)) return tooMany();
+    if (await banned(ctx)) return json(403, { ok: false, r: "banned" });
+    let body;
+    const raw = ctx.method === "GET" ? ctx.headers.get("x-abhi-body") : await ctx.readBody(4096);
+    try { body = JSON.parse(raw); } catch { return json(400, { ok: false, r: "bad-request" }); }
+    const { k, trail } = body || {};
+    if (!k) return json(400, { error: "missing_fields" });
+    const ts = await open(key, "ts", k);
+    if (!ts || Date.now() > ts.exp) return fail(ctx, 403, "expired");
+    if (!(await bindingMatches(ts.nk, ts.uh, ctx))) return fail(ctx, 403, "binding");
+    const tsKey = `ts:${ts.nonce}`;
+
+    if (!Array.isArray(trail) || trail.length < 1) {
+      emit("turnstile-fail", ctx, { reason: "no-trail", len: trail?.length });
+      return json(200, { ok: false, r: "retry" });
+    }
+    const deltas = [], dists = [];
+    let validPts = 0;
+    for (let i = 0; i < trail.length; i++) {
+      const p = trail[i];
+      if (!Array.isArray(p) || p.length < 3) continue;
+      if (typeof p[0] !== "number" || typeof p[1] !== "number" || typeof p[2] !== "number") continue;
+      validPts++;
+      if (i > 0 && trail[i - 1]?.length >= 3) {
+        const [x0, y0, t0] = trail[i - 1], [x1, y1, t1] = p;
+        if (typeof t0 === "number" && typeof x0 === "number") {
+          deltas.push(t1 - t0);
+          dists.push(Math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2));
+        }
+      }
+    }
+    if (validPts < 1) {
+      emit("turnstile-fail", ctx, { reason: "insufficient-trail", valid: validPts });
+      return json(200, { ok: false, r: "retry" });
+    }
+    if (deltas.length >= 8) {
+      const mean = deltas.reduce((a, b) => a + b, 0) / deltas.length;
+      const tVar = deltas.reduce((a, b) => a + (b - mean) ** 2, 0) / deltas.length;
+      if (tVar < 5) {
+        emit("turnstile-fail", ctx, { reason: "robotic-timing", tVar });
+        return json(200, { ok: false, r: "retry" });
+      }
+      const dMean = dists.reduce((a, b) => a + b, 0) / dists.length;
+      const dVar = dists.reduce((a, b) => a + (b - dMean) ** 2, 0) / dists.length;
+      if (dVar < 0.1 && dists.length > 20) {
+        emit("turnstile-fail", ctx, { reason: "linear-trail", dVar });
+        return json(200, { ok: false, r: "retry" });
+      }
+    }
+
+    if (!(await store.add(tsKey, 130_000))) return fail(ctx, 403, "expired");
+
+    const ch = await open(key, "chl", ts.ct);
+    if (!ch || ch.v !== ASSET_VERSION || ch.e < Date.now()) return fail(ctx, 403, "expired");
+    shield?.solved(ctx.client);
+    emit("turnstile-pass", ctx, { tier: ch.tier, reasons: [] });
+    let ttl = Math.round(cfg.tokenTTL / 2);
+    if (ch.a && shield) ttl = Math.min(ttl, shield.attackPassTTL);
+    const pass = await issueToken(key, ctx, ch.tier, ttl);
+    const cookie = `${cfg.cookie}=${pass}; Path=/; Max-Age=${ttl}; SameSite=Lax${ctx.https ? "; Secure" : ""}`;
     return json(200, { ok: true, cookie }, { "set-cookie": `${cookie}; HttpOnly` });
   }
 
@@ -551,9 +735,18 @@ export function abhi(input = {}) {
       n: N, r, c: count, b, tier, sr: serverScore, su: stepUps, a: attack ? 1 : 0,
       nk: await bindHash(ctx), uh: await uaHash(ctx),
     };
-    const t = await seal(key, "chl", ch);
-    const { tree } = createProbe(await probeSeed(key, id));
-    const client = { t, s: ch.s, n: N, r, c: count, b, d: tree, p: prefix, v: ASSET_VERSION };
+    const pSeed = await probeSeed(key, id);
+    const { tree } = createProbe(pSeed);
+    const client = { t: null, s: ch.s, n: N, r, c: count, b, d: tree, p: prefix, v: ASSET_VERSION };
+    if (kind !== "widget") {
+      const exec = createExecChallenge(await sha256(new Uint8Array([...pSeed, 0x65])));
+      ch.ea = exec.answer;
+      const cssCh = createCSSChallenge(await sha256(new Uint8Array([...pSeed, 0x63])));
+      ch.ca = cssCh.answer;
+      client.xc = exec.code;
+      client.cc = cssCh.code;
+    }
+    client.t = await seal(key, "chl", ch);
     return { id, tier, client };
   }
 
@@ -874,6 +1067,11 @@ export function abhi(input = {}) {
 
 // -------------------------------------------------------------------------
 
+function generateTurnstile() {
+  const nonce = b64u(randomBytes(16));
+  return { client: { nonce }, answer: { nonce } };
+}
+
 function validate(cfg) {
   const { N, r, count, bits } = cfg.pow;
   if (!(N >= 16 && (N & (N - 1)) === 0)) throw new Error("abhi: pow.N must be a power of two >= 16");
@@ -907,6 +1105,7 @@ function validate(cfg) {
   // NaN compares false to everything: a threshold of NaN never blocks.
   const numbers = { ...cfg.thresholds, strikes: cfg.strikes, banMs: cfg.banMs, tokenTTL: cfg.tokenTTL, ...cfg.rateLimit };
   for (const [k, v] of Object.entries(numbers)) if (!(typeof v === "number" && v >= 0)) throw new Error(`abhi: ${k} must be a number >= 0`);
+  if (cfg.turnstile && cfg.turnstile !== true) throw new Error("abhi: turnstile must be true or omitted");
 }
 
 // What else a path can mean to the app or a proxy. Routers decode "%6D" and
@@ -1050,8 +1249,8 @@ function pageHeaders(nonce) {
     "x-content-type-options": "nosniff",
     "x-abhi": "challenge",
     "content-security-policy":
-      `default-src 'none'; script-src 'nonce-${nonce}' 'wasm-unsafe-eval'; style-src 'nonce-${nonce}'; ` +
-      `connect-src 'self'; worker-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      `default-src 'none'; script-src 'nonce-${nonce}' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'nonce-${nonce}'; ` +
+      `connect-src 'self'; worker-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   };
 }
 

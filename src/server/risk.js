@@ -18,38 +18,46 @@ import { wrongBoxes } from "./probe.js";
 
 /** What each finding is worth: points, or "block". The `scores` option changes them. */
 export const SCORES = {
-  // From the request.
   "hdr:headless-brand": "block",
   "hdr:hints-on-non-chromium": 30, "hdr:hints-version-mismatch": 30,
   "hdr:no-accept-language": 25, "hdr:no-fetch-metadata": 25, "ua:unknown-engine": 25,
   "hdr:no-accept": 20, "hdr:no-client-hints": 20, "ua:ancient-chrome": 20, "ua:ancient-firefox": 20, "ua:compatible-token": 20,
   "hdr:accept-any": 15, "hdr:no-compression": 15, "hdr:hints-mobile-mismatch": 15,
   "hdr:proxy-or-crawler": 10,
-  // From the browser: only under automation, fake DOMs or rewriting proxies.
-  "sig:automation": "block", "sig:webdriver": "block", "sig:webdriver-hidden": "block", "sig:headless": "block",
-  "sig:layout": "block", "sig:no-html-dda": "block", "sig:patched-natives": "block", "sig:csp-ignored": "block",
-  // Identity inconsistencies.
+  "sig:automation": "block", "sig:automation-hint": 25, "sig:webdriver": "block", "sig:webdriver-hidden": "block", "sig:headless": "block",
+  "sig:layout": "block", "sig:no-html-dda": "block", "sig:patched-natives": 50, "sig:csp-ignored": "block",
   "sig:realm-mismatch": 50, "sig:gpu-spoofed": 50, "sig:ua-differs-from-http": 50, "sig:engine": 50,
   "sig:worker-ua-differs": 45,
-  "sig:tampered": 40, "sig:worker-gpu-differs": 40,
-  // Language switchers, privacy tools and Tern's browser patch just the locale.
-  // With DevTools open that must stay under a block. Automation kits patch more.
+  "sig:node-env": "block", "sig:deep-tamper": "block",
+  "sig:tampered": 40, "sig:worker-gpu-differs": 40, "sig:gl-platform-mismatch": 40,
   "sig:tampered-language": 20,
   "sig:devtools-protocol": 30,
   "sig:worker-platform-differs": 35, "sig:platform": 35, "sig:permission-inconsistency": 35, "sig:no-pointer-device": 35,
   "sig:uadata-on-non-chromium": 30, "sig:uadata-version-mismatch": 30,
   "sig:worker-cores-differ": 25, "sig:worker-lang-differs": 25, "sig:no-window-chrome": 25,
   "sig:uadata-mobile-mismatch": 20, "sig:no-uadata": 20, "sig:mobile-without-touch": 20,
-  // Headless and VM environments.
+  "sig:headless-combo": "block", "sig:tamper-headless-combo": "block",
   "sig:software-gl": 30, "sig:no-screen": 30, "sig:zero-outer-window": 30, "sig:no-languages": 30,
+  "sig:no-browser-chrome": 25,
   "sig:viewport-wider-than-screen": 15, "sig:default-800x600": 15, "sig:no-plugins": 15,
   "sig:no-cores": 10, "sig:no-webgl": 10,
-  // Checks that gave no answer. Every browser we know answers them on our page,
-  // so one alone is bad luck, and both together a program without the parts.
+  "sig:secure-context-mismatch": 30,
   "sig:no-worker": 20, "sig:csp-unknown": 15,
   "sig:utc-timezone": 8, "sig:zero-rtt": 5, "sig:fresh-tab": 3,
-  "sig:human-input": -10,
+  "sig:human-input": -5,
   "pow:too-fast": 25,
+  "sig:no-sw-api": 10, "sig:css-compute-fail": 10, "sig:exec-trap-fail": 25,
+  "sig:no-perf-api": 10, "sig:no-observers": 20, "sig:bad-stack": 8,
+  "sig:timing-mismatch": 8, "sig:exec-dda-mismatch": 40,
+  "sig:exec-scope-fail": 25, "sig:exec-this-fail": 25,
+  "sig:exec-missing": "block", "sig:exec-wrong": "block",
+  "sig:css-missing": 60, "sig:css-wrong": 40,
+  "sig:juggler": "block", "sig:webdriver-proto": "block",
+  "sig:automation-combo": 50,
+  "sig:playwright-detected": "block",
+  "sig:pointer-dominant": 30,
+  "sig:injected-input": 30,
+  "sig:jug-dump": 15,
 };
 
 export function parseUA(ua = "") {
@@ -79,8 +87,6 @@ export function parseUA(ua = "") {
   return r;
 }
 
-// ---------------------------------------------------------------------------
-
 export function requestRisk(ctx, cfg) {
   const h = ctx.headers;
   const ua = h.get("user-agent") || "";
@@ -89,26 +95,23 @@ export function requestRisk(ctx, cfg) {
     const n = cfg.scores[why];
     if (n === 0) return;
     out.reasons.push(why);
-    if (n === "block") out.verdict = "block"; else out.score += n;
+    if (n === "block") out.verdict = "block"; else out.score += n || 0;
   };
 
   const net = ctx.ip ? cfg.ranges.match(ctx.ip) : null;
   const netAction = net && (cfg.networks[net.group] || "risky");
   if (net) out.network = net.label;
-  // Block lists come first: no user agent talks its way past one.
   if (netAction === "block") {
     out.verdict = "block";
     out.reasons.push(`net:${net.group}:${net.label}`);
     return out;
   }
 
-  // 1. Self-identified automated clients.
   const bot = classifyUA(ua);
   if (bot) {
     out.bot = bot;
     const action = cfg.bots[bot.cat] || "block";
     out.reasons.push(`ua:${bot.cat}:${bot.name}`);
-    // `claimed`: only the User-Agent, which anyone can write, says so.
     if (action === "allow") { out.verdict = "allow"; out.claimed = netAction !== "allow"; return out; }
     if (action === "verify") { out.verdict = "verify"; return out; }
     if (action === "block") { out.verdict = "block"; return out; }
@@ -116,7 +119,6 @@ export function requestRisk(ctx, cfg) {
     out.reasons.push("ua:challenge");
   }
 
-  // 2. Networks.
   if (net) {
     out.reasons.push(`net:${net.group}:${net.label}`);
     if (netAction === "allow") { out.verdict = "allow"; return out; }
@@ -124,8 +126,6 @@ export function requestRisk(ctx, cfg) {
     out.reasons.push("net:risky");
   }
 
-  // 3. Header consistency. Browsers are extremely regular about these;
-  //    HTTP libraries and hand-rolled scrapers almost never get them right.
   const p = parseUA(ua);
   const accept = h.get("accept") || "";
   const lang = h.get("accept-language");
@@ -139,11 +139,9 @@ export function requestRisk(ctx, cfg) {
   const chUA = h.get("sec-ch-ua");
   if (chUA && /headless/i.test(chUA)) add("hdr:headless-brand");
   if (secure) {
-    // Fetch metadata: Chrome 76+, Firefox 90+, Safari 16.4+.
     const fetchMeta = h.get("sec-fetch-mode") || h.get("sec-fetch-site") || h.get("sec-fetch-dest");
     const expectsMeta = (p.engine === "blink" && p.major >= 80) || (p.engine === "gecko" && p.major >= 90);
     if (expectsMeta && !fetchMeta) add("hdr:no-fetch-metadata");
-    // Client hints: every Chromium 90+ except some webviews; never Firefox/Safari.
     if (p.engine === "blink" && p.major >= 90 && !p.webview && !chUA && p.browser !== "samsung") add("hdr:no-client-hints");
     if ((p.engine === "gecko" || p.engine === "webkit") && chUA) add("hdr:hints-on-non-chromium");
     if (chUA && p.major) {
@@ -162,25 +160,18 @@ export function requestRisk(ctx, cfg) {
   return out;
 }
 
-// ---------------------------------------------------------------------------
-
 const SOFTWARE_GL = /swiftshader|llvmpipe|softpipe|lavapipe|mesa offscreen|microsoft basic render|vmware|virtualbox|parallels|svga3d|apple software renderer/i;
 const MAX_SIGNAL_SIZE = 16 * 1024;
-// Report values end up in reasons, and reasons in logs: keep them short and printable.
 const short = (v) => String(v).slice(0, 40).replace(/[^\w .:/@$-]/g, "?");
 const names = (list) => list.slice(0, 4).map((v) => short(v)).join(",");
 
-/**
- * `boxes`: where the layout probe's boxes should be. `ownPage`: the report comes
- * from the checking page. A form's page can have a policy that stops our checks.
- */
 export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
   const out = { score: 0, reasons: [], block: null };
   const add = (key, detail) => {
     const n = scores[key], why = detail === undefined ? key : `${key}:${detail}`;
     if (n === 0) return;
     out.reasons.push(why);
-    if (n === "block") out.block ??= why; else out.score += n;
+    if (n === "block") out.block ??= why; else out.score += n || 0;
   };
 
   if (!sig || typeof sig !== "object" || JSON.stringify(sig).length > MAX_SIGNAL_SIZE) {
@@ -193,8 +184,17 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
   const ua = String(sig.ua || "");
   const touchOS = p.os === "ios" || (p.os === "mac" && sig.mtp > 1);
 
-  // --- definitive: only under automation, fake DOMs or rewriting proxies ---
-  if (Array.isArray(sig.auto) && sig.auto.length) add("sig:automation", names(sig.auto));
+  if (Array.isArray(sig.auto) && sig.auto.length) {
+    const nodeEnv = /^(?:node|require|module|dirname|global|Buffer)$/;
+    const nodeHits = sig.auto.filter((h) => nodeEnv.test(h));
+    const autoHits = sig.auto.filter((h) => !nodeEnv.test(h));
+    const generic = new Set(["emit", "spawn", "geb", "webdriver", "awesomium", "RunPerfTest", "fmget_targets", "__coverage__", "Cypress", "__cypress"]);
+    const toolHits = autoHits.filter((h) => !generic.has(h));
+    const genericHits = autoHits.filter((h) => generic.has(h));
+    if (toolHits.length) add("sig:automation", names(toolHits));
+    for (const h of genericHits) add("sig:automation-hint", h);
+    if (nodeHits.length >= 2) add("sig:node-env");
+  }
   if (sig.wd === true) add("sig:webdriver");
   if (sig.all !== true) add("sig:no-html-dda"); // document.all quirk: jsdom, happy-dom, linkedom...
   const wrong = wrongBoxes(boxes, sig.box); // no layout engine, or a guess
@@ -207,7 +207,6 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
   if (ownPage && !sig.wua) add("sig:no-worker"); // nothing to compare the page's own word with
   if (Array.isArray(sig.rlm) && sig.rlm.length) add("sig:realm-mismatch", names(sig.rlm));
 
-  // --- strong: identity inconsistencies -----------------------------------
   if (ua !== httpUA) add("sig:ua-differs-from-http");
   if (sig.wua && sig.wua !== ua) add("sig:worker-ua-differs");
   if (!touchOS && sig.wpl && sig.pl && sig.wpl !== sig.pl) add("sig:worker-platform-differs");
@@ -215,12 +214,18 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
   if (sig.wlang && sig.lang && sig.wlang !== (sig.lang || []).join(",")) add("sig:worker-lang-differs");
   if (sig.eng && p.engine !== "?" && sig.eng !== p.engine) add("sig:engine", `${short(sig.eng)}-vs-${p.engine}`);
   if (Array.isArray(sig.tamp) && sig.tamp.length) {
-    add(sig.tamp.every((p) => p === "language" || p === "languages") ? "sig:tampered-language" : "sig:tampered", names(sig.tamp));
+    const privacyWraps = /^(?:getParameter|matchMedia|getBoundingClientRect|getTimezoneOffset|resolvedOptions)$/;
+    const nonPrivacy = sig.tamp.filter((p) => !privacyWraps.test(p));
+    const hasDeep = nonPrivacy.some((p) => /getContext|createObjectURL|toDataURL/.test(p));
+    if (hasDeep) add("sig:deep-tamper", names(sig.tamp));
+    else if (nonPrivacy.length === 0) {
+      add(sig.tamp.length > 3 ? "sig:tampered" : "sig:tampered-language", names(sig.tamp));
+    }
+    else add(nonPrivacy.every((p) => p === "language" || p === "languages") ? "sig:tampered-language" : "sig:tampered", names(sig.tamp));
   }
   if (sig.cdp === true) add("sig:devtools-protocol");
   if (sig.perm === true) add("sig:permission-inconsistency");
 
-  // --- platform consistency ------------------------------------------------
   const pl = String(sig.pl || "");
   const plOK = {
     windows: /^win/i, mac: /^mac/i, linux: /linux|x11/i, chromeos: /linux|cros/i,
@@ -237,12 +242,12 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
     add("sig:no-uadata");
   }
 
-  // --- headless / VM environment hints -------------------------------------
   const scr = Array.isArray(sig.scr) ? sig.scr : [];
-  const [sw, sh, , , ow, oh, iw, ih] = scr;
+  const [sw, sh, , , ow, oh, iw, ih, dpr, cd] = scr;
   if (!sw || !sh) add("sig:no-screen");
   if (ow === 0 && oh === 0 && !sig.fr && !p.mobile && !touchOS) add("sig:zero-outer-window");
   if (iw > sw + 8 && sw > 0 && !p.mobile) add("sig:viewport-wider-than-screen");
+  if (ow && oh && ow === iw && oh === ih && !p.mobile && !sig.fr) add("sig:no-browser-chrome");
   if (sw === 800 && sh === 600 && !p.mobile) add("sig:default-800x600");
   if (!Array.isArray(sig.lang) || sig.lang.length === 0) add("sig:no-languages");
   if (p.engine === "blink" && !p.mobile && sig.plg === 0) add("sig:no-plugins");
@@ -256,11 +261,84 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
   else if (SOFTWARE_GL.test(String(glStr(sig.gl))) || SOFTWARE_GL.test(String(glStr(sig.wgl)))) add("sig:software-gl");
   if (glStr(sig.glp) && glStr(sig.gl) && glStr(sig.glp) !== glStr(sig.gl)) add("sig:gpu-spoofed");
   else if (!touchOS && glStr(sig.wgl) && glStr(sig.gl) && glStr(sig.wgl) !== glStr(sig.gl)) add("sig:worker-gpu-differs");
+  const gpuText = [glStr(sig.gl), glStr(sig.glp)].filter(Boolean).join(" ");
+  if (p.os && p.os !== "windows" && p.os !== "?" && /\bDirect3D\b|\bD3D\d/i.test(gpuText)) add("sig:gl-platform-mismatch");
+  if (ownPage && ctx.secure && sig.sc === false) add("sig:secure-context-mismatch");
   if (/^(?:utc|etc\/utc|gmt|etc\/gmt|universal)$/i.test(String(sig.tz || ""))) add("sig:utc-timezone");
   if (sig.hl === 1 && sig.ref === false) add("sig:fresh-tab");
 
-  // --- humans move -----------------------------------------------------------
-  if (sig.ev > 0) add("sig:human-input");
+  const headlessRe = /sig:(?:software-gl|no-pointer|no-plugins|default-800|viewport-wider|no-screen|zero-outer|no-window-chrome|no-browser-chrome)/;
+  const headlessHits = out.reasons.filter((r) => headlessRe.test(r));
+  if (headlessHits.length >= 3) add("sig:headless-combo");
+  const hasTamper = out.reasons.some((r) => /^sig:(?:tampered|deep-tamper)/.test(r));
+  if (hasTamper && headlessHits.length >= 2) add("sig:tamper-headless-combo");
+
+  if (sig.swp === 0) add("sig:no-sw-api");
+  if (Array.isArray(sig.cct)) {
+    const [pl, aw] = sig.cct;
+    if (pl === 0 && aw === 0) add("sig:css-compute-fail");
+  } else if (sig.cct === null && ownPage) {
+    add("sig:css-compute-fail");
+  }
+  if (Array.isArray(sig.xt)) {
+    if (sig.xt.includes("no-dda-fn")) add("sig:exec-dda-mismatch");
+    if (sig.xt.includes("scope-bad")) add("sig:exec-scope-fail");
+    if (sig.xt.includes("this-bad")) add("sig:exec-this-fail");
+    const errs = sig.xt.filter((v) => /^err-/.test(v));
+    const oks = sig.xt.filter((v) => /-(ok|fn)$/.test(v) && !/^err-/.test(v));
+    if (errs.length >= 2 && oks.length > 0) add("sig:exec-trap-fail");
+  }
+  if (Array.isArray(sig.prf)) {
+    if (!sig.prf[0] && !sig.prf[1] && ownPage) add("sig:no-perf-api");
+  } else if (sig.prf === null && ownPage) {
+    add("sig:no-perf-api");
+  }
+  if (Array.isArray(sig.obs)) {
+    if (!sig.obs[0] || !sig.obs[1]) add("sig:no-observers");
+  } else if (sig.obs === null && ownPage) {
+    add("sig:no-observers");
+  }
+  if (Array.isArray(sig.stk)) {
+    if (!sig.stk[1] && !sig.stk[2]) add("sig:bad-stack");
+  }
+  if (sig.tc === false) add("sig:timing-mismatch");
+
+  if (Array.isArray(sig.jug) && sig.jug.length > 0) {
+    if (sig.jug.some((h) => /^wd-proto$|^wd-hidden$/.test(h))) add("sig:webdriver-proto");
+    if (sig.jug.some((h) => /^juggler|^pw-|^doc-|^jug-/.test(h))) add("sig:juggler");
+
+    if (sig.jug.some((h) => /^jug-dump/.test(h))) add("sig:jug-dump");
+  }
+  if (sig.hi && Array.isArray(sig.hi.pw) && sig.hi.pw.length > 0) {
+    if (sig.hi.pw.some((h) => /^pw|^wd/.test(h))) add("sig:playwright-detected");
+  }
+
+  if (ownPage && (!sig.ev || sig.ev === 0)) {
+    const markers = [];
+    if (sig.hl <= 1 && !sig.ref) markers.push("fresh");
+    if (sig.swp === 0 && ctx.secure) markers.push("no-sw");
+    if (sig.tc === false) markers.push("timing");
+    if (sig.foc === false) markers.push("no-focus");
+    if (markers.length >= 4) add("sig:automation-combo");
+  }
+
+  if (sig.ev > 0) {
+    const isFresh = sig.hl <= 1 && !sig.ref;
+    if (!isFresh) add("sig:human-input");
+    if (sig.eb && typeof sig.eb === "object" && isFresh) {
+      const ptrCount = (sig.eb.pointermove || 0) + (sig.eb.pointerdown || 0);
+      if (ptrCount >= 500 && sig.ev >= 510 && ptrCount / sig.ev > 0.95) {
+        add("sig:pointer-dominant");
+      }
+      const scrollCount = (sig.eb.wheel || 0) + (sig.eb.scroll || 0);
+      const touchCount = (sig.eb.touchstart || 0) + (sig.eb.touchmove || 0) + (sig.eb.touchend || 0);
+      const focusCount = (sig.eb.focus || 0) + (sig.eb.blur || 0);
+      const nonPtr = sig.ev - ptrCount - scrollCount - touchCount - focusCount;
+      if (nonPtr >= 20 && sig.ms > 0 && sig.ms < 30000) {
+        add("sig:injected-input");
+      }
+    }
+  }
 
   return out;
 }

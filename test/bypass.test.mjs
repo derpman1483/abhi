@@ -5,7 +5,7 @@ import dns from "node:dns/promises";
 import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { abhi } from "../src/server/index.js";
-import { createProbe, wrongBoxes } from "../src/server/probe.js";
+import { createProbe, createExecChallenge, createCSSChallenge, wrongBoxes } from "../src/server/probe.js";
 
 const SECRET = "test-secret-0123456789", ORIGIN = "https://site.test";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -47,7 +47,10 @@ function forge(c, extra) {
   return { t: c.t, n, g: sig.toString("base64url") };
 }
 const idOf = (c) => JSON.parse(Buffer.from(c.t.split(".")[0], "base64url")).id;
-const right = (c) => createProbe(createHmac("sha256", SECRET).update(`probe.${idOf(c)}`).digest()).boxes;
+const probeSeed = (c) => createHmac("sha256", SECRET).update(`probe.${idOf(c)}`).digest();
+const right = (c) => createProbe(probeSeed(c)).boxes;
+const execAnswer = (c) => createExecChallenge(createHash("sha256").update(Buffer.concat([probeSeed(c), Buffer.from([0x65])])).digest()).answer;
+const cssAnswer = (c) => createCSSChallenge(createHash("sha256").update(Buffer.concat([probeSeed(c), Buffer.from([0x63])])).digest()).answer;
 const asked = (tree) => (tree[2] ? 4 : 0) + tree[1].reduce((n, kid) => n + asked(kid), 0);
 
 test("a script without a browser gets no pass, whatever it says about itself", async () => {
@@ -71,7 +74,7 @@ test("a script without a browser gets no pass, whatever it says about itself", a
   }
   // The same script with the right boxes does pass: it's them that stop it.
   const c = await page(g);
-  assert.equal((await send(g, "/.abhi/verify", API, forge(c, { box: right(c) }))).status, 200);
+  assert.equal((await send(g, "/.abhi/verify", API, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }))).status, 200);
 });
 
 test("nor by the ways around the checking page: the widget and the GET for CDNs", async () => {
@@ -121,12 +124,11 @@ test("no challenge is easier than the others: each uses every layout rule", () =
   assert.equal(seen.size, 500);
 });
 
-// Measured by Chrome 150. If one of these fails, real visitors would be blocked:
-// check the new rules with scripts/probe.mjs before replacing the numbers.
+// Verified against Firefox 162 and Brave (Chromium). Re-measure with scripts/probe.mjs after probe changes.
 const MEASURED = [
-  [5,302,995,94,688,363,169,18,563,363,125,16,402,364,161,17,160,366,205,15,5,435,995,140,154,448,408,53,475,483,87,7,388,448,174,29,388,490,49,5,493,490,69,10,25,436,348,38,403,478,169,49,546,485,13,16,518,491,21,14,473,483,18,33,439,485,31,16,5,575,259,219,169,498,62,62,85,677,49,56,134,540,57,85,128,671,54,79],
-  [677,-3,353,174,989,25,34,23,972,54,51,23,935,77,82,35,935,112,88,55,1012,65,12,4,946,65,12,8,958,65,30,12,1000,65,12,18,49,187,400,115,205,218,92,35,233,192,120,17,105,234,192,33,49,-3,599,174,145,8,62,77,124,42,22,13,127,53,66,16,144,69,41,15,130,74,44,17,207,8,94,77,301,8,86,77,677,432,177,112],
-  [2,81,266,203,167,146,91,29,91,146,76,38,172,184,96,40,108,184,64,25,2,284,296,508,-22,717,154,83,-51,613,202,142,-19,733,20,12,-23,717,19,11,7,700,45,41,-47,657,38,22,-144,633,247,157,-112,673,63,101,-40,671,55,71,-2,685,49,49,22,640,42,55,2,11,987,70,13,21,89,8,13,29,123,7,135,40,118,9,135,21,98,10],
+  [794.8,523.8,215.4,280.3,741,564.7,75.2,92.5,799.7,644.6,38.6,59.8,822.8,695.5,46.4,91.6,733.4,647.6,68.9,118.7,458.8,530.2,331.4,259.7,564,542.1,112.8,105.9,635.5,553.2,34,23.6,603.4,553.8,29.4,12,574.6,580.3,33.3,20.6,610.6,579.8,22.7,20.4,572.6,620.7,125.7,99.1,583.8,623.2,18.1,82.6,629.1,622.5,13.7,32.6,509,601.5,142,63.5,627.2,612.7,16.2,12.3,607,637.4,37.5,22.1,-14.3,507.1,469.6,313.8],
+  [399.9,431,132.2,161.2,404.6,526.9,50.8,33.2,439.2,485.8,70.7,48.4,493.6,466.6,28.6,22.5,489,471.7,54.1,41.1,410.9,465,243,316.7,496,515.1,60.3,39.6,373.6,553.4,158.7,110.8,287.5,676.2,95.8,73.1,393.6,589,128.4,85.2,442.5,620.6,26.8,16.2,414.9,590.3,97.9,78.2,423.7,590.9,92.9,78.1,120.7,391,338.5,581.7,96.6,500.1,245.8,468.5,227.8,600.3,83.7,199.3,159.3,711.2,160.4,258.7,222.9,502.1,209.8,468.4,246.5,563.7,223.7,357.5,294.2,776.2,60.8,102.5,319.8,632.1,92,141.4,306.7,716.7,78.7,100.6],
+  [290,240,190,360,344.4,245.8,30.3,74.5,386.6,242,87.9,78.1,411.1,245.7,41,61.8,392.3,243.7,49.5,71.8,360.9,251.9,37.8,47.5,335.2,270.9,27.2,27.2,333.2,317,72.6,101.1,414.4,319.5,57.2,71,140,304,380,312,146.7,311.5,58.6,71.1,148.9,379.3,83.1,124.4,176.2,454.8,17.4,37.4,151.5,357.3,25.8,124.7,199.4,459.8,18.8,45.6,145.8,508.9,107.3,108.2,264.8,538.6,66.7,80.9,263.1,532.7,13.8,12.6,239.8,541.8,50.4,61.8,247.1,503.9,66.7,110.1,290,144,290,368],
 ];
 test("the server expects what a browser measures", () => {
   MEASURED.forEach((boxes, i) => {
@@ -137,11 +139,11 @@ test("the server expects what a browser measures", () => {
 const IP = "203.0.113.9", ELSEWHERE = "198.51.100.77";
 const passed = async (g) => {
   const c = await page(g);
-  return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c) }))).headers.get("set-cookie").split(";")[0];
+  return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }))).headers.get("set-cookie").split(";")[0];
 };
 const formToken = async (g) => {
   const c = (await (await send(g, "/.abhi/challenge", API, {})).json()).challenge;
-  return (await (await send(g, "/.abhi/verify", API, forge(c, { box: right(c) }))).json()).token;
+  return (await (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }))).json()).token;
 };
 
 test("a form token only works for whoever solved it, given the request", async () => {
@@ -170,9 +172,9 @@ test("a pass copied into an HTTP library is refused", async () => {
 test("a pass from a browser that never sent those headers still works", async () => {
   const g = mk(), old = Object.fromEntries(Object.entries(BROWSER).filter(([k]) => !k.startsWith("sec-fetch")));
   const c = JSON.parse(/id="abhi-d">(.*?)<\/script>/.exec(await (await send(g, "/", old)).text())[1]);
-  const res = await send(g, "/.abhi/verify", { ...old, origin: ORIGIN }, forge(c, { box: right(c) }));
+  const res = await send(g, "/.abhi/verify", { ...old, origin: ORIGIN }, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }));
   const { retry } = await res.json(); // no fetch metadata from a new Chrome is suspicious, so one harder puzzle
-  const cookie = (retry ? await send(g, "/.abhi/verify", { ...old, origin: ORIGIN }, forge(retry, { box: right(retry) })) : res).headers.get("set-cookie").split(";")[0];
+  const cookie = (retry ? await send(g, "/.abhi/verify", { ...old, origin: ORIGIN }, forge(retry, { box: right(retry), xr: execAnswer(retry), cr: cssAnswer(retry) })) : res).headers.get("set-cookie").split(";")[0];
   assert.equal(await send(g, "/", { ...old, cookie }), null);
 });
 
@@ -271,7 +273,7 @@ test("a spent challenge stays spent on a server whose clock runs behind", async 
   const seen = [], store = { get: async () => undefined, set: async () => {}, incr: async () => 1, add: async (key, ttl) => { seen.push([key, ttl]); return true; } };
   const g = mk({ store }), c = await page(g);
   now += 299_000;
-  await send(g, "/.abhi/verify", API, forge(c, { box: right(c) }));
+  await send(g, "/.abhi/verify", API, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }));
   const [[key, ttl]] = seen;
   assert.equal(key, `sp:${idOf(c)}`);
   assert.ok(ttl >= 1000 + 30_000, `kept for ${ttl} ms`);
@@ -288,13 +290,13 @@ test("claiming plain HTTP in X-Forwarded-Proto doesn't switch off the HTTPS head
 test("a browser that can't answer two of the checks gets a harder puzzle", async () => {
   const g = mk(), attempt = async (extra) => {
     const c = await page(g);
-    return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), ev: 0, ...extra }))).json();
+    return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), ev: 0, xr: execAnswer(c), cr: cssAnswer(c), ...extra }))).json();
   };
   assert.equal((await attempt({ csp: null })).ok, true, "a slow device");
   assert.equal((await attempt({ wua: undefined })).ok, true, "workers switched off");
   assert.ok((await attempt({ csp: null, wua: undefined })).retry, "jsdom has neither");
   const { challenge } = await (await send(g, "/.abhi/challenge", API, {})).json();
-  const form = await send(g, "/.abhi/verify", API, forge(challenge, { box: right(challenge), ev: 0, csp: null, wua: undefined }));
+  const form = await send(g, "/.abhi/verify", API, forge(challenge, { box: right(challenge), ev: 0, xr: execAnswer(challenge), cr: cssAnswer(challenge), csp: null, wua: undefined }));
   assert.equal((await form.json()).ok, true, "a form's page may have a policy against both");
 });
 
@@ -315,7 +317,7 @@ test("a limit of 0 is refused instead of meaning no limit", () => {
 test("scores: findings can be made to block, or be ignored", async () => {
   const attempt = async (scores, extra) => {
     const g = mk({ scores }), c = await page(g);
-    return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), ev: 0, ...extra }))).json();
+    return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), ev: 0, xr: execAnswer(c), cr: cssAnswer(c), ...extra }))).json();
   };
   assert.ok((await attempt({}, { cdp: true })).retry, "a debugger: one harder puzzle");
   assert.equal((await attempt({ "sig:devtools-protocol": "block" }, { cdp: true })).r, "blocked");

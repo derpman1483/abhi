@@ -192,11 +192,14 @@ All under [`prefix`](configuration.md#prefix). Your app never sees them.
 | `POST /challenge` | a puzzle for the widget |
 | `POST /verify` | the answer to a puzzle |
 | `GET /challenge/<random>`, `/verify/<random>` | the same two, with the body in `x-abhi-body`, for a CDN that doesn't deliver POSTs |
+| `POST /turnstile` | the answer to a [turnstile](configuration.md#turnstile) checkbox |
+| `GET /turnstile/<random>` | the same, with the body in `x-abhi-body` |
+| `GET /ts/w` | the turnstile widget iframe |
 | `GET /blocked`, `/blocked/<file>` | the blocked page and its files |
 | `GET /h/<id>` | the trap link |
 | `GET /panel` | the [panel](configuration.md#panel), if turned on |
 
-`/challenge` and `/verify` are for abhi's own scripts and can change in any version.
+`/challenge`, `/verify` and `/turnstile` are for abhi's own scripts and can change in any version.
 
 ## Log events
 
@@ -212,8 +215,15 @@ All under [`prefix`](configuration.md#prefix). Your app never sees them.
 | `ban` | a client was banned, for `strikes` or `honeypot` | |
 | `allow` | let in without a check (`bots`, `ranges.allow`, a verified search engine) | |
 | `attack` | attack mode started | |
+| `turnstile` | a [turnstile](configuration.md#turnstile) checkbox was shown instead of a step-up puzzle | `score` |
+| `turnstile-pass` | the turnstile was solved | `tier` |
+| `turnstile-fail` | the turnstile was rejected (trail heuristic, replay, or expired) | |
+| `score-block` | blocked by signal score, with diagnostic detail | `score`, `sig` (signal snapshot) |
+| `block-detail` | blocked by exec/CSS check, with expected and actual values | `expected`, `got` |
 
 Not logged: requests with a valid pass, visitors in the waiting line, and limits hit on abhi's own URLs.
+
+`block-detail` and `score-block` are diagnostic events. They carry large payloads. Filter or disable them when you no longer need them.
 
 `id` is the number on the blocked page. If a visitor sends you theirs, look it up here.
 
@@ -243,27 +253,50 @@ Findings are added up. 30 or more means one harder puzzle, 70 or more a block ([
 
 | reason | points | |
 |---|---|---|
-| `sig:webdriver`, `sig:webdriver-hidden`, `sig:automation:…`, `sig:headless` | blocks | driven by a program |
+| `sig:webdriver`, `sig:webdriver-hidden`, `sig:webdriver-proto`, `sig:automation:…`, `sig:headless` | blocks | driven by a program |
+| `sig:juggler`, `sig:playwright-detected` | blocks | Playwright/Juggler automation in Firefox (Camoufox) |
+| `sig:headless-combo`, `sig:tamper-headless-combo` | blocks | multiple headless indicators together |
+| `sig:node-env`, `sig:deep-tamper` | blocks | Node.js or deeply faked environment |
+| `sig:exec-missing`, `sig:exec-wrong:…` | blocks | exec challenge not answered, or wrong values. Can be [lowered](configuration.md#scores). |
 | `sig:layout:<wrong>-of-<all>` | blocks | the [layout probe](#the-layout-probe): boxes that weren't where a browser puts them. Without numbers: no usable answer. |
-| `sig:no-html-dda`, `sig:patched-natives` | blocks | not a real browser |
+| `sig:no-html-dda` | blocks | not a real browser |
+| `sig:patched-natives` | 50 | native functions have been overwritten |
 | `sig:csp-ignored` | blocks | the browser ran code a Content Security Policy forbids: a rewriting web proxy, or CSP switched off |
 | `sig:missing`, `sig:malformed` | blocks | broken or made-up report |
+| `sig:css-missing` | 60 | CSS challenge not answered: no CSS engine at all |
 | `sig:realm-mismatch:…`, `sig:gpu-spoofed`, `sig:ua-differs-from-http`, `sig:engine:…` | 50 | the browser lies about itself |
+| `sig:automation-combo` | 50 | 4+ weak automation markers together (fresh tab, no service worker, no focus, timing) |
 | `sig:worker-ua-differs` | 45 | |
-| `sig:tampered:…`, `sig:worker-gpu-differs` | 40 | |
+| `sig:exec-dda-mismatch` | 40 | exec challenge: `document.all` behaves wrong |
+| `sig:css-wrong:…` | 40 | CSS challenge: computed values don't match what a real CSS engine returns |
+| `sig:tampered:…`, `sig:worker-gpu-differs`, `sig:gl-platform-mismatch` | 40 | |
 | `sig:worker-platform-differs`, `sig:platform:…`, `sig:permission-inconsistency`, `sig:no-pointer-device` | 35 | |
 | `sig:devtools-protocol` | 30 | a debugger is attached, or DevTools is open. Can be made to [block](configuration.md#scores). |
 | `sig:software-gl` | 30 | no real graphics card: a server or virtual machine |
+| `sig:secure-context-mismatch` | 30 | the page claims it's not a secure context, but was served over HTTPS |
+| `sig:pointer-dominant` | 30 | pointer events are ≥95% of 500+ events in a fresh tab, typical of automation humanize scripts |
+| `sig:injected-input` | 30 | excessive non-pointer, non-scroll, non-touch input on a fresh tab within 30 s |
 | `sig:uadata-on-non-chromium`, `sig:uadata-version-mismatch`, `sig:no-screen`, `sig:zero-outer-window`, `sig:no-languages` | 30 | |
+| `sig:automation-hint:…` | 25 | a generic global name often seen in tooling (`emit`, `spawn`, `geb`, `__coverage__`, etc.). Each adds 25; they're not blocks alone. |
+| `sig:exec-trap-fail` | 25 | exec challenge: mixed results (some pass, some error) suggest a patched eval |
+| `sig:exec-scope-fail`, `sig:exec-this-fail` | 25 | exec challenge: `this` or scope behaves wrong |
+| `sig:no-browser-chrome` | 25 | |
 | `sig:worker-cores-differ`, `sig:worker-lang-differs`, `sig:no-window-chrome` | 25 | |
 | `sig:tampered-language:…` | 20 | only the language settings were patched |
 | `sig:uadata-mobile-mismatch`, `sig:no-uadata`, `sig:mobile-without-touch` | 20 | |
-| `sig:viewport-wider-than-screen`, `sig:default-800x600`, `sig:no-plugins` | 15 | |
+| `sig:no-observers` | 20 | no MutationObserver/IntersectionObserver |
 | `sig:no-worker` | 20 | checking page only: no answer from a web worker, so nothing to compare the page's report with |
+| `sig:viewport-wider-than-screen`, `sig:default-800x600`, `sig:no-plugins` | 15 | |
 | `sig:csp-unknown` | 15 | checking page only: couldn't tell whether a Content Security Policy is enforced |
+| `sig:jug-dump` | 15 | Juggler's `dump()` override detected |
 | `sig:no-cores`, `sig:no-webgl` | 10 | |
-| `sig:utc-timezone`, `sig:zero-rtt`, `sig:fresh-tab` | 8, 5, 3 | |
-| `sig:human-input` | −10 | the mouse, keyboard or touchscreen was used |
+| `sig:no-sw-api` | 10 | no service worker API. Expected on plain HTTP; on HTTPS it's suspicious. |
+| `sig:css-compute-fail` | 10 | CSS `getComputedStyle` returned unexpected results |
+| `sig:no-perf-api` | 10 | no Performance API (checking page only) |
+| `sig:utc-timezone`, `sig:bad-stack` | 8 | UTC timezone or non-browser stack traces |
+| `sig:timing-mismatch` | 8 | `Date` and `performance.now()` clocks diverge more than expected |
+| `sig:zero-rtt`, `sig:fresh-tab` | 5, 3 | |
+| `sig:human-input` | −5 | the mouse, keyboard or touchscreen was used |
 | `pow:too-fast` | 25 | solved faster than a browser can |
 | (each earlier strike) | 10 | |
 
@@ -273,11 +306,11 @@ The request is scored again when the answer arrives, and the higher of the two s
 
 #### The layout probe
 
-Each challenge holds about 20 nested boxes with random CSS: flexbox, grid, floats, wrapping, collapsing margins, vertical text, transforms. The page builds them out of sight, measures them and removes them again, all before the browser paints. The server knows where each one belongs and allows 5 pixels of rounding.
+Each challenge holds about 20 nested boxes with random CSS: flexbox, grid, floats, wrapping, collapsing margins, vertical text, transforms. The page builds them out of sight, measures them and removes them again, all before the browser paints. The server knows where each one belongs and allows 8 pixels of rounding.
 
 HTTP clients and jsdom can't answer. It isn't proof of a browser: a program with its own CSS engine for these rules passes, and so does an automated browser.
 
-Checked in Chrome 87 and 150, Firefox 78 and 161, and WebKitGTK, at several zoom levels. Older browsers may be blocked. If a real visitor is, look for `sig:layout` in your [log](configuration.md#log).
+Requires Chrome 88+, Firefox 89+, Safari 14.1+ (flex gap). Checked at several zoom levels. Older browsers may be blocked. If a real visitor is, look for `sig:layout` in your [log](configuration.md#log).
 
 ### Everything else
 

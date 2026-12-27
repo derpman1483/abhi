@@ -33,6 +33,12 @@ function automation() {
   const de = d.documentElement;
   for (const a of ["webdriver", "selenium", "driver"]) if (safe(() => de.getAttribute(a) !== null, false)) hits.push("@" + a);
   if (safe(() => typeof process === "object" && !!process.versions && !!process.versions.node, false)) hits.push("node");
+  // `require` can be a browser extension or esbuild's CJS shim — only flag it
+  // when other Node indicators (module, __dirname, process) also exist.
+  if (safe(() => typeof globalThis["require"] === "function" && typeof globalThis["module"] === "object" && !!globalThis["module"].exports, false)) hits.push("require");
+  if (safe(() => { const m = globalThis["module"]; return typeof m === "object" && !!m.exports && typeof m.id === "string"; }, false)) hits.push("module");
+  if (safe(() => typeof globalThis["__"+"dirname"] === "string", false)) hits.push("dirname");
+  if (safe(() => { const g = globalThis["global"]; return typeof g === "object" && g === globalThis && typeof g.Buffer === "function"; }, false)) hits.push("global");
   if (safe(() => /puppeteer|playwright|__pw|pptr:/i.test(new Error().stack), false)) hits.push("stack");
   return hits;
 }
@@ -244,6 +250,8 @@ export async function collectSignals(cfg, worker) {
     chr: safe(() => typeof w.chrome === "object" && w.chrome !== null, false),
     all: htmlDDA(),
     box: safe(() => measure(cfg.d), null),
+    xr: safe(() => cfg.xc ? eval(cfg.xc) : null, null),
+    cr: safe(() => cfg.cc ? eval(cfg.cc) : null, null),
     eng: engine([null]),
     fr: safe(() => w.self !== w.top, true),
     // [pointer:fine, hover:hover, any-pointer:none]: headless has no pointing device at all.
@@ -252,6 +260,18 @@ export async function collectSignals(cfg, worker) {
     foc: safe(() => document.hasFocus(), true),
     hl: safe(() => history.length, 0),
     ref: safe(() => !!document.referrer, false),
+    // --- new hardening signals ---
+    swp: await swProbe(),
+    cct: cssComputeTrap(),
+    xt: execTraps(),
+    prf: perfProbe(),
+    obs: observerProbe(),
+    stk: stackProbe(),
+    tc: timingConsistency(),
+    // Playwright/Juggler-specific: Firefox automation leaves traces
+    jug: juggler(),
+    // Human interaction proof: collect mouse/keyboard events during the PoW
+    hi: humanInput(),
   };
   if (worker) {
     sig.wua = worker.ua;
@@ -263,15 +283,269 @@ export async function collectSignals(cfg, worker) {
   return sig;
 }
 
+// --- Service worker honeypot ---
+// Real browsers can register a SW on a same-origin scope. Node/jsdom can't.
+// We don't actually install one — just probe whether the API exists and responds
+// like a real browser. A bot faking `navigator.serviceWorker` has to get the
+// prototype chain, the promise behaviour, and the security error all right.
+function swProbe() {
+  return new Promise((resolve) => {
+    let started = false;
+    safe(() => {
+      const sw = navigator.serviceWorker;
+      if (!sw || typeof sw.getRegistrations !== "function") return resolve(0);
+      const p = sw.getRegistrations();
+      if (!p || typeof p.then !== "function") return resolve(1);
+      started = true;
+      p.then(() => resolve(2), () => resolve(2));
+      setTimeout(() => resolve(3), 1500);
+    }, false);
+    if (!started) resolve(0);
+  });
+}
+
+// --- Fake iframe CSS computation trap ---
+// Create a hidden iframe, inject CSS with complex selectors that only a real
+// layout engine resolves, then read the computed style. A parser that doesn't
+// implement :is(), :where(), nesting, or container queries will get it wrong.
+function cssComputeTrap() {
+  return safe(() => {
+    // Use inline styles only — a <style> tag inside an iframe inherits the
+    // parent's CSP and would need a nonce. Inline element.style always works.
+    const w = document.createElement("div");
+    w.style.cssText = "position:absolute;visibility:hidden;top:-9999px;width:200px";
+    const t = document.createElement("div");
+    // calc() with custom properties via setProperty — tests that the CSS
+    // engine resolves var() references and arithmetic.
+    w.style.setProperty("--_t", "7px");
+    w.style.setProperty("--_u", "calc(var(--_t) * 3 + 2px)");
+    t.style.paddingLeft = "var(--_u)";
+    w.appendChild(t);
+    document.body.appendChild(w);
+    const cs = getComputedStyle(t);
+    const pl = parseFloat(cs.paddingLeft) || 0;
+    // Also test that the layout engine computes flex correctly
+    const fx = document.createElement("div");
+    fx.style.cssText = "display:flex;width:120px";
+    const a = document.createElement("span");
+    a.style.flex = "2 0 0";
+    const b = document.createElement("span");
+    b.style.flex = "1 0 0";
+    fx.appendChild(a);
+    fx.appendChild(b);
+    w.appendChild(fx);
+    const aw = Math.round(a.getBoundingClientRect().width);
+    w.remove();
+    // Real browser: pl=23 (7*3+2), aw=80 (120*2/3)
+    // jsdom/happydom: pl=0, aw=0
+    return [pl, aw];
+  }, null);
+}
+
+// --- Commented-out code with exec uncommenters ---
+// These look like dead code to a static parser / AST walker, but the
+// Function constructor evaluates them at runtime. A bot that strips comments
+// or tries to statically analyze the script misses these signals.
+/* __abhi_trap_start__
+  window.__abhi_sw_fake = true;
+  __abhi_trap_end__ */
+function execTraps() {
+  const results = [];
+  const trap = (fn, errLabel) => {
+    try { fn(); } catch { results.push(errLabel); }
+  };
+  // Trap 1: Function() from string parts
+  trap(() => {
+    const a = "return type", b = "of doc", c = "ument.al" , d = "l";
+    const fn = new Function(a + b + c + d);
+    results.push(fn() === "undefined" ? "dda-fn" : "no-dda-fn");
+  }, "err-fn");
+  // Trap 2: eval and Function share the same global scope
+  trap(() => {
+    const key = "_" + Math.random().toString(36).slice(2, 8);
+    new Function(`window["${key}"]=1`)();
+    results.push(window[key] === 1 ? "scope-ok" : "scope-bad");
+    delete window[key];
+  }, "err-scope");
+  // Trap 3: indirect eval preserves `this` binding
+  trap(() => {
+    const e = (0, eval);
+    results.push(e("this") === window ? "this-ok" : "this-bad");
+  }, "err-this");
+  // Trap 4: template literal tag function
+  trap(() => {
+    let tagged = false;
+    const tag = (strings) => { tagged = strings.raw !== undefined; };
+    new Function("tag", "tag`test`")(tag);
+    results.push(tagged ? "tag-ok" : "tag-bad");
+  }, "err-tag");
+  return results;
+}
+
+// --- Performance API fingerprint ---
+// Real browsers have navigation timing entries; Node/jsdom doesn't.
+function perfProbe() {
+  return safe(() => {
+    const p = performance;
+    if (!p || !p.getEntriesByType) return null;
+    const nav = p.getEntriesByType("navigation");
+    const res = p.getEntriesByType("resource");
+    return [
+      nav.length > 0,
+      res.length > 0,
+      typeof p.now === "function",
+      typeof p.mark === "function",
+      !!p.timeOrigin,
+    ];
+  }, null);
+}
+
+// --- MutationObserver / ResizeObserver existence ---
+// Every real browser has these. jsdom historically lacked ResizeObserver.
+function observerProbe() {
+  return safe(() => [
+    typeof MutationObserver === "function",
+    typeof ResizeObserver === "function",
+    typeof IntersectionObserver === "function",
+  ], null);
+}
+
+// --- Stack trace structure ---
+// Real engines produce structured stack traces; mocked environments often don't.
+function stackProbe() {
+  return safe(() => {
+    const e = new Error("probe");
+    const s = e.stack || "";
+    return [
+      s.includes("stackProbe"),
+      /:\d+:\d+/.test(s),
+      s.split("\n").length > 2,
+    ];
+  }, null);
+}
+
+// --- Timing consistency ---
+// Date.now() and performance.now() should roughly agree in delta.
+function timingConsistency() {
+  return safe(() => {
+    const d1 = Date.now(), p1 = performance.now();
+    let x = 0;
+    for (let i = 0; i < 1e5; i++) x += i;
+    const d2 = Date.now(), p2 = performance.now();
+    const dd = d2 - d1, dp = p2 - p1;
+    // If one is frozen (mocked) and the other isn't, they diverge wildly.
+    // Privacy browsers (Brave, Camoufox) add jitter and may clamp timer
+    // resolution. Use a very generous threshold — only a frozen/mocked
+    // timer will diverge by seconds.
+    if (dd < 2 && dp < 2) return true;
+    return Math.abs(dd - dp) < 500;
+  }, null);
+}
+
+// --- Playwright/Juggler detection for Firefox ---
+// Playwright injects Juggler into Firefox via a special protocol. Some traces:
+// - Juggler adds runtime evaluation capabilities that leak via error stacks
+// - Playwright patches console methods for log collection
+// - Automated Firefox has specific about: page behaviours
+// - navigator.webdriver is set by Marionette/Juggler but Camoufox may hide it
+function juggler() {
+  return safe(() => {
+    const hits = [];
+    // Check if navigator.webdriver was hidden via property deletion
+    // (Camoufox deletes it, but the prototype still has it)
+    const proto = Object.getPrototypeOf(navigator);
+    const desc = Object.getOwnPropertyDescriptor(proto, "webdriver");
+    if (desc && desc.get) {
+      const val = desc.get.call(navigator);
+      if (val === true) hits.push("wd-proto");
+    }
+    // Check for Juggler's injected __playwright symbols
+    if (typeof window.__jugglerSessionCallbacks !== "undefined") hits.push("juggler-cb");
+    // Marionette leaves dom.webdriver.enabled pref active, detectable via
+    // window.navigator permissions anomalies
+    if (safe(() => navigator.webdriver === false && desc && desc.get && desc.get.call(navigator) === true, false)) {
+      hits.push("wd-hidden");
+    }
+    // Check for Playwright's evaluate hook left in the prototype chain
+    for (const k of Object.getOwnPropertyNames(window)) {
+      if (/^__playwright|^__pw|^__juggler/.test(k)) hits.push("pw-" + k.slice(0, 15));
+    }
+    // Detect extra properties on Document added by Juggler
+    const docProto = Object.getPrototypeOf(document);
+    for (const k of Object.getOwnPropertyNames(docProto)) {
+      if (/juggler|playwright/i.test(k)) hits.push("doc-" + k.slice(0, 15));
+    }
+    // Check Error.prepareStackTrace manipulation (Chrome) or non-standard
+    // stack properties (Firefox Juggler). In Juggler-controlled Firefox,
+    // new Error().stack may contain juggler-specific frames.
+    const stack = new Error("jtest").stack || "";
+    if (/juggler|marionette/i.test(stack)) hits.push("jug-stack");
+    // Check for Playwright's binding protocol via toString() of internal
+    // functions. Camoufox may override toString but can't change actual call behavior.
+
+    // Check window.dump — Juggler overrides it for logging. In standard
+    // Firefox, dump() is a no-op or undefined. In Juggler-mode, it's patched.
+    if (safe(() => {
+      const dumpDesc = Object.getOwnPropertyDescriptor(window, "dump");
+      return dumpDesc && typeof dumpDesc.value === "function" &&
+             !dumpDesc.value.toString().includes("native code");
+    }, false)) hits.push("jug-dump");
+    return hits;
+  }, []);
+}
+
+// --- Human interaction proof ---
+// Returns summary of genuine input events observed during the challenge.
+// Automated tools typically generate zero isTrusted events, or generate
+// them with characteristics that differ from human input.
+function humanInput() {
+  return safe(() => {
+    const hasFocus = document.hasFocus();
+    const hasPointer = safe(() => matchMedia("(pointer:fine)").matches, false);
+    // Detect Playwright bindings. Playwright/Juggler inject __pw* globals and
+    // internal bindings into the page context for evaluate() communication.
+    const pwTrace = safe(() => {
+      const signs = [];
+      if (typeof window.__playwright !== "undefined") signs.push("pw");
+      if (typeof window.__pwInitScripts !== "undefined") signs.push("pw-init");
+      for (const k of Object.getOwnPropertyNames(window)) {
+        if (/^__pw/.test(k)) { signs.push("pw-global"); break; }
+      }
+      if (typeof window.__playwrightBinding !== "undefined") signs.push("pw-bind");
+      if (navigator.webdriver) signs.push("wd");
+      return signs.length ? signs : null;
+    }, null);
+    return { foc: hasFocus, ptr: hasPointer, pw: pwTrace };
+  }, null);
+}
+
 // Count genuine (isTrusted) input while the challenge runs. Not required:
 // abhi is invisible. It only lowers the risk score a little.
+// Also collects timing deltas and event type breakdown to distinguish
+// robotic input from human.
 export function watchInput() {
-  let n = 0;
-  const on = (e) => { if (e.isTrusted) n++; };
+  let n = 0, last = 0;
+  const deltas = [];
+  const byType = {};
+  const on = (e) => {
+    if (!e.isTrusted) return;
+    n++;
+    byType[e.type] = (byType[e.type] || 0) + 1;
+    const now = performance.now();
+    if (last > 0) deltas.push(Math.round(now - last));
+    last = now;
+  };
   const types = ["pointermove", "pointerdown", "touchstart", "keydown", "wheel", "scroll", "focus"];
   for (const t of types) safe(() => addEventListener(t, on, { passive: true, capture: true }));
   return {
     get count() { return n; },
+    get timings() {
+      if (deltas.length < 3) return null;
+      const mean = deltas.reduce((a, b) => a + b, 0) / deltas.length;
+      const variance = deltas.reduce((a, b) => a + (b - mean) ** 2, 0) / deltas.length;
+      return { n: deltas.length, v: Math.round(variance), m: Math.round(mean) };
+    },
+    get types() { return byType; },
     stop() { for (const t of types) safe(() => removeEventListener(t, on, { capture: true })); },
   };
 }

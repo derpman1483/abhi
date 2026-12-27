@@ -14,7 +14,7 @@ export function memoryStore({ maxKeys = 200_000, sweepMs = 30_000 } = {}) {
   // answers and strikes, then bans. An attacker can fill the first with bare
   // requests and the second with junk answers, but must not lift a ban by it.
   const tiers = [new Map(), new Map(), new Map()];
-  const tierOf = (key) => tiers[/^(?:ban|sh):/.test(key) ? 2 : /^(?:sp|wt|st):/.test(key) ? 1 : 0];
+  const tierOf = (key) => tiers[/^(?:ban|sh):/.test(key) ? 2 : /^(?:sp|wt|st|ts):/.test(key) ? 1 : 0];
   const size = () => tiers[0].size + tiers[1].size + tiers[2].size;
   const live = (e, now) => e && e.exp > now;
 

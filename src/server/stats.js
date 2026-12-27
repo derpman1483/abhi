@@ -36,9 +36,8 @@ export function createStats() {
       counted.set(request, served ? { slot, id } : null);
     },
     add(event) {
-      totals[event.type]++;
-      // Ordinary traffic would push everything worth reading out of the list.
-      if (event.type === "challenge" || event.type === "pass") return;
+      if (event.type in totals) totals[event.type]++;
+      if (event.type === "challenge" || event.type === "pass" || event.type === "block-detail" || event.type === "score-block" || event.type === "turnstile" || event.type === "turnstile-pass") return;
       const why = (event.reasons || []).slice(0, 8);
       for (const r of why) {
         const k = family(r);
