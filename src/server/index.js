@@ -488,6 +488,12 @@ export function abhi(input = {}) {
       emit("step-up", ctx, { reasons, score, tier: next.tier });
       return json(200, { ok: false, retry: next.client });
     }
+    if (cfg.turnstile && ch.k === "gate" && score > 0
+      && (ch.su === 0 || (ch.su === 1 && score >= cfg.thresholds.stepUp))) {
+      const next = await issueChallenge(key, ctx, Math.min(2, ch.tier + 1), ch.sr, ch.su + 1, ch.k);
+      emit("step-up", ctx, { reasons, score, tier: next.tier });
+      return json(200, { ok: false, retry: next.client });
+    }
 
     let ttl = Math.round(cfg.tokenTTL / (1 + ch.su * 2 + (score >= cfg.thresholds.stepUp ? 1 : 0)));
     if (ch.a && shield) ttl = Math.min(ttl, shield.attackPassTTL);
@@ -909,7 +915,7 @@ function validate(cfg) {
   // NaN compares false to everything: a threshold of NaN never blocks.
   const numbers = { ...cfg.thresholds, strikes: cfg.strikes, banMs: cfg.banMs, tokenTTL: cfg.tokenTTL, ...cfg.rateLimit };
   for (const [k, v] of Object.entries(numbers)) if (!(typeof v === "number" && v >= 0)) throw new Error(`abhi: ${k} must be a number >= 0`);
-  if (Object.hasOwn(cfg, "turnstile")) throw new Error("abhi: turnstile is not supported");
+  if (cfg.turnstile !== undefined && typeof cfg.turnstile !== "boolean") throw new Error("abhi: turnstile must be true or false");
 }
 
 // What else a path can mean to the app or a proxy. Routers decode "%6D" and

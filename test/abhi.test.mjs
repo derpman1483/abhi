@@ -222,6 +222,46 @@ test("suspicious-but-not-definitive signals get a harder step-up puzzle", async 
   assert.equal(ok.ok, true, JSON.stringify(ok));
 });
 
+test("turnstile: true adds one proof-of-work step instead of a checkbox", async () => {
+  const g = mk({ turnstile: true });
+  const cfg = await challenge(g);
+  const sig = { ...cleanSignals(cfg), gl: ["Google Inc.", "Google SwiftShader"], tz: "UTC", ev: 0 };
+  const first = await (await post(g, "/.abhi/verify", { t: cfg.t, n: solveChallenge(cfg), g: encode(sig, cfg) })).json();
+  assert.ok(first.retry);
+  const second = await (await post(g, "/.abhi/verify", {
+    t: first.retry.t,
+    n: solveChallenge(first.retry),
+    g: encode({ ...sig, box: boxesFor(first.retry) }, first.retry),
+  })).json();
+  assert.ok(second.retry, "an uncertain visitor should receive the extra proof");
+  assert.ok(second.retry.b > first.retry.b, "the extra proof should be harder");
+  const final = await (await post(g, "/.abhi/verify", {
+    t: second.retry.t,
+    n: solveChallenge(second.retry),
+    g: encode({ ...sig, box: boxesFor(second.retry) }, second.retry),
+  })).json();
+  assert.equal(final.ok, true, JSON.stringify(final));
+});
+
+test("turnstile: an automated solver can pass the low-risk step-up without a human", async () => {
+  const g = mk({ turnstile: true });
+  const cfg = await challenge(g);
+  const sig = { ...cleanSignals(cfg), ev: 0, hl: 1 };
+  const first = await (await post(g, "/.abhi/verify", {
+    t: cfg.t,
+    n: solveChallenge(cfg),
+    g: encode(sig, cfg),
+  })).json();
+  assert.ok(first.retry, "a fresh-tab signal should trigger another local challenge");
+  assert.ok(first.retry.b > cfg.b, "the follow-up challenge should be harder");
+  const final = await (await post(g, "/.abhi/verify", {
+    t: first.retry.t,
+    n: solveChallenge(first.retry),
+    g: encode({ ...sig, box: boxesFor(first.retry) }, first.retry),
+  })).json();
+  assert.equal(final.ok, true, JSON.stringify(final));
+});
+
 test("worker/UA inconsistency (spoofed UA) is caught", async () => {
   const g = mk();
   const cfg = await challenge(g);
@@ -1240,8 +1280,9 @@ test("api({ captcha: true }): a token solved elsewhere is refused", async () => 
 
 test("settings that would fail silently are refused", () => {
   assert.throws(() => mk({ bind: "Exact" }), /bind/);
-  assert.throws(() => mk({ turnstile: true }), /turnstile/);
-  assert.throws(() => mk({ turnstile: false }), /turnstile/);
+  assert.throws(() => mk({ turnstile: "yes" }), /turnstile/);
+  mk({ turnstile: true });
+  mk({ turnstile: false });
   for (const prefix of ["", "/", "abhi"]) assert.throws(() => mk({ prefix }), /prefix/);
   mk({ prefix: "/_guard/" });
 });

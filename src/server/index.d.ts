@@ -86,6 +86,8 @@ export interface Options {
   prefix?: string;
   pow?: { N?: number; r?: number; count?: number; bits?: number[] };
   thresholds?: { stepUp?: number; block?: number };
+  /** Require additional proof-of-work steps for suspicious gate visitors. */
+  turnstile?: boolean;
   /** By reason, without its details: `{ "sig:devtools-protocol": "block", "sig:layout": 0 }`. */
   scores?: Record<string, number | "block">;
   challengeTTL?: number;

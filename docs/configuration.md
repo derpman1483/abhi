@@ -32,6 +32,7 @@ Options that are objects (`pow`, `thresholds`, `scores`, `networks`, `rateLimit`
 | [`prefix`](#prefix) | `"/.abhi"` | where abhi's own URLs live |
 | [`pow`](#pow) | `{ N: 1024, r: 1, count: 16, bits: [8, 10, 11] }` | how hard the puzzle is |
 | [`thresholds`](#thresholds) | `{ stepUp: 30, block: 70 }` | how suspicious is too suspicious |
+| [`turnstile`](#turnstile) | `false` | require additional proof-of-work steps for suspicious gate visitors |
 | [`scores`](#scores) | see the [reference](reference.md#reasons-and-scores) | what each finding is worth |
 | [`challengeTTL`](#challengettl) | `300` | time to solve a puzzle, in seconds |
 | [`rateLimit`](#ratelimit) | `{ windowMs: 60000, challenges: 40, verifies: 30 }` | checks per client |
@@ -331,6 +332,16 @@ Try it on an old phone before you ship a harder puzzle.
 | `block` | `70` | blocked |
 
 Lower `block` to be stricter. Before you do, watch the scores of real visitors in your [log](#log): it's how you find out who you'd be locking out. Some findings, like `navigator.webdriver`, block at any score.
+
+### `turnstile`
+
+Set `turnstile: true` to require an additional, harder proof-of-work round for gate visitors with any positive risk score. Higher-risk visitors still get the normal step-up and an additional round.
+
+```js
+abhi({ secret, turnstile: true });
+```
+
+This is a local proof-of-work challenge, not an external service or a checkbox. Visitors with zero or negative risk scores and visitors whose score reaches `block` do not receive the extra step. It raises automation cost but cannot prove that a person is using the browser.
 
 ### `scores`
 
