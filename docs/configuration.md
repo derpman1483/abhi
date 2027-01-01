@@ -32,7 +32,6 @@ Options that are objects (`pow`, `thresholds`, `scores`, `networks`, `rateLimit`
 | [`prefix`](#prefix) | `"/.abhi"` | where abhi's own URLs live |
 | [`pow`](#pow) | `{ N: 1024, r: 1, count: 16, bits: [8, 10, 11] }` | how hard the puzzle is |
 | [`thresholds`](#thresholds) | `{ stepUp: 30, block: 70 }` | how suspicious is too suspicious |
-| [`turnstile`](#turnstile) | `false` | show an interactive checkbox instead of a harder puzzle |
 | [`scores`](#scores) | see the [reference](reference.md#reasons-and-scores) | what each finding is worth |
 | [`challengeTTL`](#challengettl) | `300` | time to solve a puzzle, in seconds |
 | [`rateLimit`](#ratelimit) | `{ windowMs: 60000, challenges: 40, verifies: 30 }` | checks per client |
@@ -332,18 +331,6 @@ Try it on an old phone before you ship a harder puzzle.
 | `block` | `70` | blocked |
 
 Lower `block` to be stricter. Before you do, watch the scores of real visitors in your [log](#log): it's how you find out who you'd be locking out. Some findings, like `navigator.webdriver`, block at any score.
-
-### `turnstile`
-
-`true` to show an interactive "I am human" checkbox when a visitor's score lands between `stepUp` and `block`. Without it, the same visitor gets a harder proof-of-work puzzle instead.
-
-```js
-abhi({ secret, turnstile: true });
-```
-
-Turnstile is a **UX step**, not a security gate: it filters casual scripts that can't render the checkbox, but a determined script can forge the mouse trail it expects. The real defense is the signal score plus the layout probe. Use turnstile to give edge-case browsers (privacy-hardened Firefox, Camoufox with manual use) a way past a step-up without solving a harder PoW.
-
-The widget iframe is served from `<prefix>/ts/w`. Verification goes to `<prefix>/turnstile` (POST, or GET with `x-abhi-body` behind CDNs that block POST). The token is single-use; replay returns 403. During [attack mode](#shield), the pass lifetime is capped at `attackPassTTL`.
 
 ### `scores`
 

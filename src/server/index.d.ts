@@ -33,8 +33,6 @@ export interface Context {
 
 export interface LogEvent {
   type: "challenge" | "pass" | "step-up" | "fail" | "block" | "ban" | "allow" | "attack"
-    | "turnstile" | "turnstile-pass" | "turnstile-fail"
-    | "score-block" | "block-detail";
   ip: string;
   ua: string;
   path: string;
@@ -44,9 +42,6 @@ export interface LogEvent {
   ms?: number;
   kind?: "gate" | "widget";
   id?: string;
-  sig?: Record<string, unknown>;
-  expected?: number[];
-  got?: unknown;
 }
 
 export interface BlockedOptions {
@@ -91,8 +86,6 @@ export interface Options {
   prefix?: string;
   pow?: { N?: number; r?: number; count?: number; bits?: number[] };
   thresholds?: { stepUp?: number; block?: number };
-  /** Show an interactive checkbox when the score is between stepUp and block. A UX step, not a security gate. */
-  turnstile?: boolean;
   /** By reason, without its details: `{ "sig:devtools-protocol": "block", "sig:layout": 0 }`. */
   scores?: Record<string, number | "block">;
   challengeTTL?: number;

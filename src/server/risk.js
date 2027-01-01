@@ -25,10 +25,10 @@ export const SCORES = {
   "hdr:accept-any": 15, "hdr:no-compression": 15, "hdr:hints-mobile-mismatch": 15,
   "hdr:proxy-or-crawler": 10,
   "sig:automation": "block", "sig:automation-hint": 25, "sig:webdriver": "block", "sig:webdriver-hidden": "block", "sig:headless": "block",
-  "sig:layout": "block", "sig:no-html-dda": "block", "sig:patched-natives": 50, "sig:csp-ignored": "block",
+  "sig:layout": "block", "sig:no-html-dda": "block", "sig:patched-natives": "block", "sig:csp-ignored": "block",
   "sig:realm-mismatch": 50, "sig:gpu-spoofed": 50, "sig:ua-differs-from-http": 50, "sig:engine": 50,
   "sig:worker-ua-differs": 45,
-  "sig:node-env": "block", "sig:deep-tamper": "block",
+  "sig:node-env": "block",
   "sig:tampered": 40, "sig:worker-gpu-differs": 40, "sig:gl-platform-mismatch": 40,
   "sig:tampered-language": 20,
   "sig:devtools-protocol": 30,
@@ -50,12 +50,9 @@ export const SCORES = {
   "sig:no-perf-api": 10, "sig:no-observers": 20, "sig:bad-stack": 8,
   "sig:timing-mismatch": 8, "sig:exec-dda-mismatch": 40,
   "sig:exec-scope-fail": 25, "sig:exec-this-fail": 25,
-  "sig:exec-missing": "block", "sig:exec-wrong": "block",
-  "sig:css-missing": 60, "sig:css-wrong": 40,
   "sig:juggler": "block", "sig:webdriver-proto": "block",
   "sig:automation-combo": 50,
   "sig:playwright-detected": "block",
-  "sig:pointer-dominant": 30,
   "sig:injected-input": 30,
   "sig:jug-dump": 15,
 };
@@ -185,10 +182,12 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
   const touchOS = p.os === "ios" || (p.os === "mac" && sig.mtp > 1);
 
   if (Array.isArray(sig.auto) && sig.auto.length) {
-    const nodeEnv = /^(?:node|require|module|dirname|global|Buffer)$/;
+    // Names a page's own scripts can define too (RequireJS, bundlers): two of them
+    // together before they count. `node` (process.versions.node) and `Buffer` block alone.
+    const nodeEnv = /^(?:require|module|dirname|global)$/;
     const nodeHits = sig.auto.filter((h) => nodeEnv.test(h));
     const autoHits = sig.auto.filter((h) => !nodeEnv.test(h));
-    const generic = new Set(["emit", "spawn", "geb", "webdriver", "awesomium", "RunPerfTest", "fmget_targets", "__coverage__", "Cypress", "__cypress"]);
+    const generic = new Set(["emit", "spawn", "geb", "awesomium", "RunPerfTest", "fmget_targets", "__coverage__"]);
     const toolHits = autoHits.filter((h) => !generic.has(h));
     const genericHits = autoHits.filter((h) => generic.has(h));
     if (toolHits.length) add("sig:automation", names(toolHits));
@@ -214,11 +213,10 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
   if (sig.wlang && sig.lang && sig.wlang !== (sig.lang || []).join(",")) add("sig:worker-lang-differs");
   if (sig.eng && p.engine !== "?" && sig.eng !== p.engine) add("sig:engine", `${short(sig.eng)}-vs-${p.engine}`);
   if (Array.isArray(sig.tamp) && sig.tamp.length) {
-    const privacyWraps = /^(?:getParameter|matchMedia|getBoundingClientRect|getTimezoneOffset|resolvedOptions)$/;
+    // getBoundingClientRect isn't among them: replacing it is how the layout probe gets faked.
+    const privacyWraps = /^(?:getParameter|matchMedia|getTimezoneOffset|resolvedOptions)$/;
     const nonPrivacy = sig.tamp.filter((p) => !privacyWraps.test(p));
-    const hasDeep = nonPrivacy.some((p) => /getContext|createObjectURL|toDataURL/.test(p));
-    if (hasDeep) add("sig:deep-tamper", names(sig.tamp));
-    else if (nonPrivacy.length === 0) {
+    if (nonPrivacy.length === 0) {
       add(sig.tamp.length > 3 ? "sig:tampered" : "sig:tampered-language", names(sig.tamp));
     }
     else add(nonPrivacy.every((p) => p === "language" || p === "languages") ? "sig:tampered-language" : "sig:tampered", names(sig.tamp));
@@ -270,7 +268,7 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
   const headlessRe = /sig:(?:software-gl|no-pointer|no-plugins|default-800|viewport-wider|no-screen|zero-outer|no-window-chrome|no-browser-chrome)/;
   const headlessHits = out.reasons.filter((r) => headlessRe.test(r));
   if (headlessHits.length >= 3) add("sig:headless-combo");
-  const hasTamper = out.reasons.some((r) => /^sig:(?:tampered|deep-tamper)/.test(r));
+  const hasTamper = out.reasons.some((r) => /^sig:tampered/.test(r));
   if (hasTamper && headlessHits.length >= 2) add("sig:tamper-headless-combo");
 
   if (sig.swp === 0) add("sig:no-sw-api");
@@ -305,8 +303,7 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
 
   if (Array.isArray(sig.jug) && sig.jug.length > 0) {
     if (sig.jug.some((h) => /^wd-proto$|^wd-hidden$/.test(h))) add("sig:webdriver-proto");
-    if (sig.jug.some((h) => /^juggler|^pw-|^doc-|^jug-/.test(h))) add("sig:juggler");
-
+    if (sig.jug.some((h) => /^juggler|^pw-|^doc-|^jug-(?!dump)/.test(h))) add("sig:juggler");
     if (sig.jug.some((h) => /^jug-dump/.test(h))) add("sig:jug-dump");
   }
   if (sig.hi && Array.isArray(sig.hi.pw) && sig.hi.pw.length > 0) {
@@ -327,9 +324,6 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
     if (!isFresh) add("sig:human-input");
     if (sig.eb && typeof sig.eb === "object" && isFresh) {
       const ptrCount = (sig.eb.pointermove || 0) + (sig.eb.pointerdown || 0);
-      if (ptrCount >= 500 && sig.ev >= 510 && ptrCount / sig.ev > 0.95) {
-        add("sig:pointer-dominant");
-      }
       const scrollCount = (sig.eb.wheel || 0) + (sig.eb.scroll || 0);
       const touchCount = (sig.eb.touchstart || 0) + (sig.eb.touchmove || 0) + (sig.eb.touchend || 0);
       const focusCount = (sig.eb.focus || 0) + (sig.eb.blur || 0);

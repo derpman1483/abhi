@@ -147,7 +147,7 @@ test("signalRisk never returns a non-finite score", () => {
 
 // --- a single generic automation global does not block ---
 test("a single generic global is a hint, not a block", () => {
-  for (const name of ["emit", "spawn", "geb", "__coverage__", "Cypress"]) {
+  for (const name of ["emit", "spawn", "geb", "__coverage__"]) {
     const r = report(CHROME, { auto: [name] });
     assert.equal(r.block, null, `${name} should not block`);
     assert.ok(r.score > 0, `${name} should add points`);

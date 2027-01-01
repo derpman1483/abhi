@@ -5,7 +5,7 @@ import dns from "node:dns/promises";
 import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { abhi } from "../src/server/index.js";
-import { createProbe, createExecChallenge, createCSSChallenge, wrongBoxes } from "../src/server/probe.js";
+import { createProbe, wrongBoxes } from "../src/server/probe.js";
 
 const SECRET = "test-secret-0123456789", ORIGIN = "https://site.test";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -49,8 +49,6 @@ function forge(c, extra) {
 const idOf = (c) => JSON.parse(Buffer.from(c.t.split(".")[0], "base64url")).id;
 const probeSeed = (c) => createHmac("sha256", SECRET).update(`probe.${idOf(c)}`).digest();
 const right = (c) => createProbe(probeSeed(c)).boxes;
-const execAnswer = (c) => createExecChallenge(createHash("sha256").update(Buffer.concat([probeSeed(c), Buffer.from([0x65])])).digest()).answer;
-const cssAnswer = (c) => createCSSChallenge(createHash("sha256").update(Buffer.concat([probeSeed(c), Buffer.from([0x63])])).digest()).answer;
 const asked = (tree) => (tree[2] ? 4 : 0) + tree[1].reduce((n, kid) => n + asked(kid), 0);
 
 test("a script without a browser gets no pass, whatever it says about itself", async () => {
@@ -74,7 +72,7 @@ test("a script without a browser gets no pass, whatever it says about itself", a
   }
   // The same script with the right boxes does pass: it's them that stop it.
   const c = await page(g);
-  assert.equal((await send(g, "/.abhi/verify", API, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }))).status, 200);
+  assert.equal((await send(g, "/.abhi/verify", API, forge(c, { box: right(c) }))).status, 200);
 });
 
 test("nor by the ways around the checking page: the widget and the GET for CDNs", async () => {
@@ -126,9 +124,9 @@ test("no challenge is easier than the others: each uses every layout rule", () =
 
 // Verified against Firefox 162 and Brave (Chromium). Re-measure with scripts/probe.mjs after probe changes.
 const MEASURED = [
-  [794.8,523.8,215.4,280.3,741,564.7,75.2,92.5,799.7,644.6,38.6,59.8,822.8,695.5,46.4,91.6,733.4,647.6,68.9,118.7,458.8,530.2,331.4,259.7,564,542.1,112.8,105.9,635.5,553.2,34,23.6,603.4,553.8,29.4,12,574.6,580.3,33.3,20.6,610.6,579.8,22.7,20.4,572.6,620.7,125.7,99.1,583.8,623.2,18.1,82.6,629.1,622.5,13.7,32.6,509,601.5,142,63.5,627.2,612.7,16.2,12.3,607,637.4,37.5,22.1,-14.3,507.1,469.6,313.8],
-  [399.9,431,132.2,161.2,404.6,526.9,50.8,33.2,439.2,485.8,70.7,48.4,493.6,466.6,28.6,22.5,489,471.7,54.1,41.1,410.9,465,243,316.7,496,515.1,60.3,39.6,373.6,553.4,158.7,110.8,287.5,676.2,95.8,73.1,393.6,589,128.4,85.2,442.5,620.6,26.8,16.2,414.9,590.3,97.9,78.2,423.7,590.9,92.9,78.1,120.7,391,338.5,581.7,96.6,500.1,245.8,468.5,227.8,600.3,83.7,199.3,159.3,711.2,160.4,258.7,222.9,502.1,209.8,468.4,246.5,563.7,223.7,357.5,294.2,776.2,60.8,102.5,319.8,632.1,92,141.4,306.7,716.7,78.7,100.6],
-  [290,240,190,360,344.4,245.8,30.3,74.5,386.6,242,87.9,78.1,411.1,245.7,41,61.8,392.3,243.7,49.5,71.8,360.9,251.9,37.8,47.5,335.2,270.9,27.2,27.2,333.2,317,72.6,101.1,414.4,319.5,57.2,71,140,304,380,312,146.7,311.5,58.6,71.1,148.9,379.3,83.1,124.4,176.2,454.8,17.4,37.4,151.5,357.3,25.8,124.7,199.4,459.8,18.8,45.6,145.8,508.9,107.3,108.2,264.8,538.6,66.7,80.9,263.1,532.7,13.8,12.6,239.8,541.8,50.4,61.8,247.1,503.9,66.7,110.1,290,144,290,368],
+  [-10.719128913574565,475.7109564691174,210.43825782714913,233.57808706176525,37.14372088789437,486.7955263892726,34.5503746432427,46.12427060704181,66.86261469438506,492.4127014814625,31.382221213182262,44.82613041039133,91.87528607727093,491.26878719758906,36.6827534722715,46.895893085649504,130.46552506386678,495.3781128134438,44.454750458453645,43.584073650217476,279.93414165023546,450.6713758478397,553.1317166995291,378.65724830432055,349.0462858626304,460.44568108555035,171.36565492206603,178.2429289943189,400.22039778516864,498.04039607134285,26.50546803764297,31.069477194683543,423.5401348112303,471.03994917391617,49.16120228108775,60.790047530533684,429.24169306681773,548.9195019666419,47.72290135478613,50.661373003839685,350.3951927214639,501.5589668550245,35.71175734918182,57.34391034008655,486.9580032546985,538.0773096273282,142.27316422031492,107.26158712520908,523.6818886243173,565.2951163334167,30.712806791174216,30.13421744716493,567.4743987485178,542.5324056910008,19.44087189540278,19.10462540092408,340.371825305545,496.5580565230317,274.5430206991709,224.52648199187672,351.12067946255763,564.6259700428999,44.10300642839195,28.688789139802907,473.25489800168526,500.0114408904775,104.30826596082596,73.9258950192991,408.81710081140227,535.7099148777307,72.21124095573788,42.72317309930679,357.6949060938143,581.7899905241128,47.71739551014639,36.033366484140856,825.2895127311401,581.2906557135702,180.42097453771976,220.41868857285954],
+  [119.54194487502048,427.6641774918513,590.1161102499591,359.17164501629736,396.9223157472703,467.94678122561027,166.2873708705855,67.69447936199072,524.2386358788407,468.37792708882023,18.32028186798118,31.04020085765353,522.261812600264,455.5911082886837,26.20323836754835,16.63249393178944,497.70098193821457,444.84263731958896,33.58599868179033,32.32622387683705,482.4296849299433,456.74171558082367,22.403601939980604,23.83132205833209,239.2693682203232,461.31751442875395,187.0225892410187,71.78549291017225,338.4853064847066,494.3971423450252,26.78093621934039,16.334379154854446,302.1717132934631,482.62377163918035,40.38278128299959,18.355932560087297,255.74058086662637,478.2526429986741,55.46198908274681,32.88731474173426,273.80229417844663,464.48620832911575,45.829075316442584,17.154246547953278,300.7121971559339,517.9991755191413,193.5836404405306,54.788535568684324,211.70808349484193,520.1507225249885,103.42609997836885,52.052416768197986,201.01434075989104,526.4641305270266,19.21757909306811,30.560111386512745,237.75689997398112,531.0922996077927,14.535312157562572,13.403395674747685,281.78438043171633,526.4793166110535,13.214048043917728,18.774449476250197,288.05490514186545,523.4010574677677,24.461609815600923,29.684564206749315,738.801294886612,55.5596175861956,453.5974102267761,303.3807648276088,833.4366839549216,148.06806666411939,121.20133301577994,95.44580702079878,786.5600719762801,120.90125376111814,125.24591992938872,125.18596180708812,913.0970743050938,76.8423798282945,109.59539556135542,101.00200885441018,647.3728181316632,439.53436231802533,366.4543637366737,335.4312753639493],
+  [607.113354177636,204.80529064821462,366.77329164472803,241.38941870357075,571.2348119221622,228.23702878598618,125.65757441193148,60.36331749462903,546.376747944364,214.15314682202145,23.235202824604812,13.439322354180888,581.6202401324513,222.6595779427114,71.93839130159517,35.15369487019899,546.0837319809789,222.8925611299575,10.932065777095204,7.969353974367209,557.7990053810763,226.6990842044026,71.78138343286639,32.15780626593528,694.2262402997542,223.3310779980346,139.27203620479486,54.10561413874828,764.7693598801382,235.41826881980754,20.413080223703673,7.063178742194424,731.8840658548601,234.95971149429928,28.210819302251586,5.943437465874808,698.0029218815233,232.42341572331168,34.16274800662734,5.773940651278367,697.7657245884208,234.1150317622808,55.03266730400617,14.474688536742235,857.0040496330358,222.1029580215349,59.05576311174502,62.00294897790229,809.1179555579614,269.8265291912121,52.207975784607336,65.1972818558271,608.6108891885008,440.5312089309972,393.77822162299844,109.93758213800561,946.705417849405,460.01866118782215,52.91271140375147,44.90277051484594,855.227393314652,483.4765340714155,68.72021615849962,31.60791309768408,762.1182502474436,477.93461224768237,72.58893186586216,50.97633112204601,607.3232820366887,22.577304866308083,396.3534359266225,145.84539026738383,657.2404632673342,90.74554687021865,118.49859296101579,25.967078514206037,650.8016526783127,90.92456379568667,165.3841033232275,29.245632780179932,716.670986064695,58.52138673259028,120.55419537842522,29.833104382857904],
 ];
 test("the server expects what a browser measures", () => {
   MEASURED.forEach((boxes, i) => {
@@ -139,11 +137,11 @@ test("the server expects what a browser measures", () => {
 const IP = "203.0.113.9", ELSEWHERE = "198.51.100.77";
 const passed = async (g) => {
   const c = await page(g);
-  return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }))).headers.get("set-cookie").split(";")[0];
+  return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c) }))).headers.get("set-cookie").split(";")[0];
 };
 const formToken = async (g) => {
   const c = (await (await send(g, "/.abhi/challenge", API, {})).json()).challenge;
-  return (await (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }))).json()).token;
+  return (await (await send(g, "/.abhi/verify", API, forge(c, { box: right(c) }))).json()).token;
 };
 
 test("a form token only works for whoever solved it, given the request", async () => {
@@ -172,9 +170,9 @@ test("a pass copied into an HTTP library is refused", async () => {
 test("a pass from a browser that never sent those headers still works", async () => {
   const g = mk(), old = Object.fromEntries(Object.entries(BROWSER).filter(([k]) => !k.startsWith("sec-fetch")));
   const c = JSON.parse(/id="abhi-d">(.*?)<\/script>/.exec(await (await send(g, "/", old)).text())[1]);
-  const res = await send(g, "/.abhi/verify", { ...old, origin: ORIGIN }, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }));
+  const res = await send(g, "/.abhi/verify", { ...old, origin: ORIGIN }, forge(c, { box: right(c) }));
   const { retry } = await res.json(); // no fetch metadata from a new Chrome is suspicious, so one harder puzzle
-  const cookie = (retry ? await send(g, "/.abhi/verify", { ...old, origin: ORIGIN }, forge(retry, { box: right(retry), xr: execAnswer(retry), cr: cssAnswer(retry) })) : res).headers.get("set-cookie").split(";")[0];
+  const cookie = (retry ? await send(g, "/.abhi/verify", { ...old, origin: ORIGIN }, forge(retry, { box: right(retry) })) : res).headers.get("set-cookie").split(";")[0];
   assert.equal(await send(g, "/", { ...old, cookie }), null);
 });
 
@@ -273,7 +271,7 @@ test("a spent challenge stays spent on a server whose clock runs behind", async 
   const seen = [], store = { get: async () => undefined, set: async () => {}, incr: async () => 1, add: async (key, ttl) => { seen.push([key, ttl]); return true; } };
   const g = mk({ store }), c = await page(g);
   now += 299_000;
-  await send(g, "/.abhi/verify", API, forge(c, { box: right(c), xr: execAnswer(c), cr: cssAnswer(c) }));
+  await send(g, "/.abhi/verify", API, forge(c, { box: right(c) }));
   const [[key, ttl]] = seen;
   assert.equal(key, `sp:${idOf(c)}`);
   assert.ok(ttl >= 1000 + 30_000, `kept for ${ttl} ms`);
@@ -290,13 +288,13 @@ test("claiming plain HTTP in X-Forwarded-Proto doesn't switch off the HTTPS head
 test("a browser that can't answer two of the checks gets a harder puzzle", async () => {
   const g = mk(), attempt = async (extra) => {
     const c = await page(g);
-    return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), ev: 0, xr: execAnswer(c), cr: cssAnswer(c), ...extra }))).json();
+    return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), ev: 0, ...extra }))).json();
   };
   assert.equal((await attempt({ csp: null })).ok, true, "a slow device");
   assert.equal((await attempt({ wua: undefined })).ok, true, "workers switched off");
   assert.ok((await attempt({ csp: null, wua: undefined })).retry, "jsdom has neither");
   const { challenge } = await (await send(g, "/.abhi/challenge", API, {})).json();
-  const form = await send(g, "/.abhi/verify", API, forge(challenge, { box: right(challenge), ev: 0, xr: execAnswer(challenge), cr: cssAnswer(challenge), csp: null, wua: undefined }));
+  const form = await send(g, "/.abhi/verify", API, forge(challenge, { box: right(challenge), ev: 0, csp: null, wua: undefined }));
   assert.equal((await form.json()).ok, true, "a form's page may have a policy against both");
 });
 
@@ -317,7 +315,7 @@ test("a limit of 0 is refused instead of meaning no limit", () => {
 test("scores: findings can be made to block, or be ignored", async () => {
   const attempt = async (scores, extra) => {
     const g = mk({ scores }), c = await page(g);
-    return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), ev: 0, xr: execAnswer(c), cr: cssAnswer(c), ...extra }))).json();
+    return (await send(g, "/.abhi/verify", API, forge(c, { box: right(c), ev: 0, ...extra }))).json();
   };
   assert.ok((await attempt({}, { cdp: true })).retry, "a debugger: one harder puzzle");
   assert.equal((await attempt({ "sig:devtools-protocol": "block" }, { cdp: true })).r, "blocked");

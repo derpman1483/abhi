@@ -37,7 +37,7 @@ export function createStats() {
     },
     add(event) {
       if (event.type in totals) totals[event.type]++;
-      if (event.type === "challenge" || event.type === "pass" || event.type === "block-detail" || event.type === "score-block" || event.type === "turnstile" || event.type === "turnstile-pass") return;
+      if (event.type === "challenge" || event.type === "pass") return;
       const why = (event.reasons || []).slice(0, 8);
       for (const r of why) {
         const k = family(r);

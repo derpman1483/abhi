@@ -19,7 +19,7 @@ import { createShield } from "../src/server/shield.js";
 import { createScrypt, leadingZeroBits, powInput } from "../src/shared/pow.js";
 import { maskSignals } from "../src/shared/mask.js";
 import { createRangeSet, networkKey, parseIP } from "../src/server/ip.js";
-import { createProbe, createExecChallenge, createCSSChallenge } from "../src/server/probe.js";
+import { createProbe } from "../src/server/probe.js";
 
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const ORIGIN = "http://localhost:8787";
@@ -33,12 +33,6 @@ function probeSeedFor(cfg) {
 }
 function boxesFor(cfg) {
   return createProbe(probeSeedFor(cfg)).boxes;
-}
-function execAnswerFor(cfg) {
-  return createExecChallenge(crypto.createHash("sha256").update(Buffer.concat([probeSeedFor(cfg), Buffer.from([0x65])])).digest()).answer;
-}
-function cssAnswerFor(cfg) {
-  return createCSSChallenge(crypto.createHash("sha256").update(Buffer.concat([probeSeedFor(cfg), Buffer.from([0x63])])).digest()).answer;
 }
 
 const navHeaders = (extra = {}) => ({
@@ -62,7 +56,6 @@ const cleanSignals = (cfg) => ({
   gl: ["Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"],
   auto: [], cdp: false, perm: false, tamp: [], nat: true, chr: true, all: true, box: boxesFor(cfg),
   eng: "blink", fr: false, hl: 2, ref: false, wua: CHROME, wpl: "Win32", whc: 8, wlang: "en-US,en", ev: 3, csp: false,
-  xr: execAnswerFor(cfg), cr: cssAnswerFor(cfg),
 });
 
 const b64u = (b) => Buffer.from(b).toString("base64url");
@@ -225,7 +218,7 @@ test("suspicious-but-not-definitive signals get a harder step-up puzzle", async 
   assert.equal(data.ok, false);
   assert.ok(data.retry, "step-up challenge issued");
   assert.ok(data.retry.b > cfg.b);
-  const ok = await (await post(g, "/.abhi/verify", { t: data.retry.t, n: solveChallenge(data.retry), g: encode({ ...sig, box: boxesFor(data.retry), xr: execAnswerFor(data.retry), cr: cssAnswerFor(data.retry) }, data.retry) })).json();
+  const ok = await (await post(g, "/.abhi/verify", { t: data.retry.t, n: solveChallenge(data.retry), g: encode({ ...sig, box: boxesFor(data.retry) }, data.retry) })).json();
   assert.equal(ok.ok, true, JSON.stringify(ok));
 });
 
@@ -1247,6 +1240,8 @@ test("api({ captcha: true }): a token solved elsewhere is refused", async () => 
 
 test("settings that would fail silently are refused", () => {
   assert.throws(() => mk({ bind: "Exact" }), /bind/);
+  assert.throws(() => mk({ turnstile: true }), /turnstile/);
+  assert.throws(() => mk({ turnstile: false }), /turnstile/);
   for (const prefix of ["", "/", "abhi"]) assert.throws(() => mk({ prefix }), /prefix/);
   mk({ prefix: "/_guard/" });
 });
@@ -1445,139 +1440,6 @@ test("protection levels scale shield, api and harden defaults, and explicit opti
   assert.equal(Array.from({ length: 201 }, () => relaxedHarden.open()).filter((s) => s.alive).length, 201);
 });
 
-// --- Turnstile tests ---
-
-test("turnstile: step-up returns turnstile response instead of retry", async () => {
-  const g = mk({ turnstile: true, thresholds: { stepUp: 30, block: 70 } });
-  const cfg = await challenge(g);
-  const sig = { ...cleanSignals(cfg), gl: ["Google Inc.", "Google SwiftShader"], tz: "UTC", ev: 0 };
-  const data = await (await post(g, "/.abhi/verify", { t: cfg.t, n: solveChallenge(cfg), g: encode(sig, cfg) })).json();
-  assert.equal(data.ok, false);
-  assert.ok(data.turnstile, "should get turnstile, not retry");
-  assert.ok(data.turnstile.k, "turnstile should have a token");
-  assert.ok(data.turnstile.nonce, "turnstile should have a nonce");
-  assert.equal(data.retry, undefined, "should not have a retry");
-});
-
-test("turnstile: a valid trail point gets a pass", async () => {
-  const g = mk({ turnstile: true, thresholds: { stepUp: 30, block: 70 } });
-  const cfg = await challenge(g);
-  const sig = { ...cleanSignals(cfg), gl: ["Google Inc.", "Google SwiftShader"], tz: "UTC", ev: 0 };
-  const data = await (await post(g, "/.abhi/verify", { t: cfg.t, n: solveChallenge(cfg), g: encode(sig, cfg) })).json();
-  assert.ok(data.turnstile);
-
-  const trail = [[100, 20, 1000], [110, 22, 1050], [120, 21, 1120]];
-  const res = await post(g, "/.abhi/turnstile", { k: data.turnstile.k, trail });
-  const tsData = await res.json();
-  assert.equal(tsData.ok, true, JSON.stringify(tsData));
-  assert.ok(tsData.cookie, "should return a cookie");
-  assert.ok(res.headers.get("set-cookie")?.includes("HttpOnly"), "should set HttpOnly cookie");
-});
-
-test("turnstile: replay of the same token fails", async () => {
-  const g = mk({ turnstile: true, thresholds: { stepUp: 30, block: 70 } });
-  const cfg = await challenge(g);
-  const sig = { ...cleanSignals(cfg), gl: ["Google Inc.", "Google SwiftShader"], tz: "UTC", ev: 0 };
-  const data = await (await post(g, "/.abhi/verify", { t: cfg.t, n: solveChallenge(cfg), g: encode(sig, cfg) })).json();
-
-  const trail = [[100, 20, 1000], [110, 22, 1050], [120, 21, 1120]];
-  const res1 = await post(g, "/.abhi/turnstile", { k: data.turnstile.k, trail });
-  assert.equal((await res1.json()).ok, true);
-
-  const res2 = await post(g, "/.abhi/turnstile", { k: data.turnstile.k, trail });
-  assert.equal(res2.status, 403, "replay should fail");
-});
-
-test("turnstile: empty trail gets a retry, not a strike", async () => {
-  const g = mk({ turnstile: true, thresholds: { stepUp: 30, block: 70 } });
-  const cfg = await challenge(g);
-  const sig = { ...cleanSignals(cfg), gl: ["Google Inc.", "Google SwiftShader"], tz: "UTC", ev: 0 };
-  const data = await (await post(g, "/.abhi/verify", { t: cfg.t, n: solveChallenge(cfg), g: encode(sig, cfg) })).json();
-
-  const res = await post(g, "/.abhi/turnstile", { k: data.turnstile.k, trail: [] });
-  const d = await res.json();
-  assert.equal(res.status, 200, "should not be a 403");
-  assert.equal(d.ok, false);
-  assert.equal(d.r, "retry");
-});
-
-test("turnstile: missing body returns 400", async () => {
-  const g = mk({ turnstile: true, thresholds: { stepUp: 30, block: 70 } });
-  const res = await g.fetch(new Request(ORIGIN + "/.abhi/turnstile", {
-    method: "POST", body: "not json",
-    headers: { ...navHeaders(), "content-type": "application/json", origin: ORIGIN, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
-  }), { ip: IP });
-  assert.equal(res.status, 400);
-});
-
-test("turnstile: cross-origin request is rejected", async () => {
-  const g = mk({ turnstile: true, thresholds: { stepUp: 30, block: 70 } });
-  const cfg = await challenge(g);
-  const sig = { ...cleanSignals(cfg), gl: ["Google Inc.", "Google SwiftShader"], tz: "UTC", ev: 0 };
-  const data = await (await post(g, "/.abhi/verify", { t: cfg.t, n: solveChallenge(cfg), g: encode(sig, cfg) })).json();
-
-  const trail = [[100, 20, 1000]];
-  const res = await g.fetch(new Request(ORIGIN + "/.abhi/turnstile", {
-    method: "POST", body: JSON.stringify({ k: data.turnstile.k, trail }),
-    headers: { ...navHeaders(), "content-type": "application/json", origin: "http://evil.test", "sec-fetch-site": "cross-site", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
-  }), { ip: IP });
-  assert.equal(res.status, 403);
-});
-
-test("turnstile: disabled returns 404", async () => {
-  const g = mk();
-  const res = await post(g, "/.abhi/turnstile", { k: "fake", trail: [[1, 2, 3]] });
-  assert.equal(res.status, 404);
-});
-
-test("turnstile: widget challenges skip turnstile and get step-up", async () => {
-  const g = mk({ turnstile: true, thresholds: { stepUp: 30, block: 70 } });
-  const widgetRes = await g.fetch(new Request(ORIGIN + "/.abhi/challenge", {
-    method: "POST", body: JSON.stringify({}),
-    headers: { ...navHeaders(), "content-type": "application/json", origin: ORIGIN, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
-  }), { ip: "198.51.100.42" });
-  const wd = await widgetRes.json();
-  const widgetCfg = wd.challenge;
-  assert.ok(widgetCfg.t, "should get a widget challenge");
-
-  const sig = { ...cleanSignals(widgetCfg), gl: ["Google Inc.", "Google SwiftShader"], tz: "UTC", ev: 0 };
-  sig.box = boxesFor(widgetCfg);
-  sig.xr = null;
-  sig.cr = null;
-  const data = await (await post(g, "/.abhi/verify", { t: widgetCfg.t, n: solveChallenge(widgetCfg), g: encode(sig, widgetCfg) }, "198.51.100.42")).json();
-  assert.equal(data.ok, false);
-  assert.ok(data.retry, "widget should get step-up retry, not turnstile");
-  assert.equal(data.turnstile, undefined, "widget should not get turnstile");
-});
-
-test("turnstile: GET + x-abhi-body fallback works", async () => {
-  const g = mk({ turnstile: true, thresholds: { stepUp: 30, block: 70 } });
-  const cfg = await challenge(g);
-  const sig = { ...cleanSignals(cfg), gl: ["Google Inc.", "Google SwiftShader"], tz: "UTC", ev: 0 };
-  const data = await (await post(g, "/.abhi/verify", { t: cfg.t, n: solveChallenge(cfg), g: encode(sig, cfg) })).json();
-  assert.ok(data.turnstile);
-
-  const trail = [[100, 20, 1000], [110, 22, 1050], [120, 21, 1120]];
-  const body = JSON.stringify({ k: data.turnstile.k, trail });
-  const res = await g.fetch(new Request(ORIGIN + "/.abhi/turnstile/abc123", {
-    method: "GET",
-    headers: { ...navHeaders(), "x-abhi-body": body, origin: ORIGIN, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
-  }), { ip: IP });
-  const tsData = await res.json();
-  assert.equal(tsData.ok, true, `GET fallback should work: ${JSON.stringify(tsData)}`);
-});
-
-test("scores >= block always block even with turnstile enabled", async () => {
-  const g = mk({ turnstile: true, thresholds: { stepUp: 30, block: 70 } });
-  const cfg = await challenge(g);
-  const sig = { ...cleanSignals(cfg), wd: true };
-  const res = await post(g, "/.abhi/verify", { t: cfg.t, n: solveChallenge(cfg), g: encode(sig, cfg) });
-  assert.equal(res.status, 403, "hard-block should not get turnstile");
-  const data = await res.json();
-  assert.equal(data.turnstile, undefined);
-  assert.equal(data.r, "blocked");
-});
-
 test("lowering a block finding to points via scores config allows pass through /verify", async () => {
   const g = mk({ scores: { "sig:webdriver": 10 } });
   const cfg = await challenge(g);
@@ -1586,21 +1448,4 @@ test("lowering a block finding to points via scores config allows pass through /
   const data = await res.json();
   assert.notEqual(res.status, 403, "should not block when sig:webdriver lowered to 10 points");
   assert.notEqual(data.r, "blocked", "should not be blocked");
-});
-
-test("widget challenges skip exec/CSS eval (CSP-safe)", async () => {
-  const g = mk();
-  const widgetRes = await g.fetch(new Request(ORIGIN + "/.abhi/challenge", {
-    method: "POST", body: JSON.stringify({}),
-    headers: { ...navHeaders(), "content-type": "application/json", origin: ORIGIN, "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" },
-  }), { ip: "198.51.100.55" });
-  const wd = await widgetRes.json();
-  const widgetCfg = wd.challenge;
-  assert.equal(widgetCfg.xc, undefined, "widget should not receive exec challenge code");
-  assert.equal(widgetCfg.cc, undefined, "widget should not receive CSS challenge code");
-
-  const sig = { ...cleanSignals(widgetCfg), xr: null, cr: null };
-  sig.box = boxesFor(widgetCfg);
-  const data = await (await post(g, "/.abhi/verify", { t: widgetCfg.t, n: solveChallenge(widgetCfg), g: encode(sig, widgetCfg) }, "198.51.100.55")).json();
-  assert.equal(data.ok, true, `widget without eval should pass: ${JSON.stringify(data)}`);
 });

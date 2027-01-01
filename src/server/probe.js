@@ -19,7 +19,7 @@
 import { sha256 } from "../shared/pow.js";
 
 const WIDTH = 1000, HEIGHT = 800; // the root box, in CSS pixels
-const TOLERANCE = 8; // privacy browsers (Brave) add sub-pixel noise to getBoundingClientRect
+const TOLERANCE = 5; // zoomed out, a device pixel is several of ours, and boxes round to fractions of it
 const NEAR = 4; // whether a box still fits on a line is never this close a call
 const VARS = ["--a", "--b", "--c"];
 
@@ -112,247 +112,6 @@ function attempt(rnd) {
   const tree = container(WIDTH, HEIGHT, (x, y) => [x, y], 0, {});
   if (turn < modes.length) return null;
   return { tree: [`position:relative;width:${WIDTH}px;height:${HEIGHT}px`, [write(tree)], 0], boxes };
-}
-
-/**
- * A small JS snippet the client must eval in a real DOM. Returns `{ code, answer }`.
- * `code` is a self-contained IIFE string. `answer` is the expected numeric result.
- * The snippet creates temporary elements, applies CSS, reads computed layout, removes them.
- * Impossible to compute without a real browser layout engine + DOM.
- */
-export function createExecChallenge(seed) {
-  const rnd = random(seed);
-  const challenges = [];
-
-  // 1) Flex item width computation — flex-grow/shrink with percentage basis
-  const totalW = 200 + rnd(300); // container width
-  const grows = [1 + rnd(4), 1 + rnd(4), 1 + rnd(4)];
-  const totalGrow = grows.reduce((a, b) => a + b, 0);
-  const expectedWidths = grows.map((g) => Math.round((totalW * g) / totalGrow * 100) / 100);
-  // Build dynamic var names to prevent static analysis
-  const varName = `_x${rnd(9000) + 1000}`;
-  challenges.push({
-    code: `(function(){var d=document.createElement('div');d.style.cssText='display:flex;width:${totalW}px;position:absolute;visibility:hidden;top:-9999px';` +
-      grows.map((g, i) => `var ${varName}${i}=document.createElement('span');${varName}${i}.style.cssText='flex:${g} 0 0';d.appendChild(${varName}${i});`).join("") +
-      `document.body.appendChild(d);var ${varName}r=Math.round(${varName}0.getBoundingClientRect().width*100)/100;d.remove();return ${varName}r})()`,
-    answer: expectedWidths[0],
-  });
-
-  // 2) Margin collapse — adjacent block margins collapse to the larger one
-  const m1 = 10 + rnd(30), m2 = 10 + rnd(30);
-  const collapsed = Math.max(m1, m2);
-  const hh = 20 + rnd(40);
-  const expectedTop = collapsed + hh;
-  challenges.push({
-    code: `(function(){var c=document.createElement('div');c.style.cssText='position:absolute;visibility:hidden;top:-9999px;width:100px';` +
-      `var a=document.createElement('div');a.style.cssText='height:${hh}px;margin-bottom:${m1}px';` +
-      `var b=document.createElement('div');b.style.cssText='height:${hh}px;margin-top:${m2}px';` +
-      `c.appendChild(a);c.appendChild(b);document.body.appendChild(c);` +
-      `var r=b.getBoundingClientRect().top-c.getBoundingClientRect().top;c.remove();return Math.round(r)})()`,
-    answer: expectedTop,
-  });
-
-  // 3) inline-block + text-align center offset
-  const parentW = 200 + rnd(200);
-  const childW = 50 + rnd(80);
-  const expectedLeft = Math.round((parentW - childW) / 2);
-  challenges.push({
-    code: `(function(){var p=document.createElement('div');p.style.cssText='width:${parentW}px;text-align:center;font-size:0;position:absolute;visibility:hidden;top:-9999px';` +
-      `var c=document.createElement('span');c.style.cssText='display:inline-block;width:${childW}px;height:10px';` +
-      `p.appendChild(c);document.body.appendChild(p);` +
-      `var r=Math.round(c.getBoundingClientRect().left-p.getBoundingClientRect().left);p.remove();return r})()`,
-    answer: expectedLeft,
-  });
-
-  // Pick 2 of the 3 randomly
-  const picked = shuffle(rnd, challenges).slice(0, 2);
-  // Combine into one expression that returns the XOR of both results
-  const combined = `[${picked.map((p) => p.code).join(",")}]`;
-  const answers = picked.map((p) => p.answer);
-
-  return { code: combined, answer: answers };
-}
-
-/**
- * A CSS computation challenge: the client must create elements with specific
- * CSS, read getComputedStyle values, and return them. Only a real CSS engine
- * gets these right. Unlike the layout probe (which a ~100-line mini-engine can
- * replicate), these use features that require a full CSS parser:
- * - Container queries (computed padding depends on container width)
- * - :has() selector (style depends on sibling existence)
- * - CSS nesting (specificity changes computed value)
- * - Custom property chains with fallbacks through @supports
- *
- * Returns { css: string (injected as <style>), html: string, answer: number[] }
- */
-export function createCSSChallenge(seed) {
-  const rnd = random(seed);
-
-  // Pool of challenge generators. Each returns { code: string, answer: number }.
-  // All use CSS features universally supported since ~2017 (flex, box-sizing,
-  // margin collapse, padding, inline-block, absolute positioning, writing
-  // modes, min/max-width, overflow, box model arithmetic). No container
-  // queries, :has(), CSS nesting, or other cutting-edge features that privacy
-  // browsers (Brave, Camoufox, LibreWolf) may not fully implement.
-  const pool = [];
-
-  // --- flex grow ratio ---
-  pool.push(() => {
-    const w = 200 + rnd(400);
-    const g1 = 1 + rnd(6), g2 = 1 + rnd(6), g3 = 1 + rnd(6);
-    const gt = g1 + g2 + g3;
-    const answer = Math.round((w * g1 / gt) * 100) / 100;
-    const id = "_f" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='display:flex;width:${w}px;position:absolute;visibility:hidden;top:-9999px';` +
-      `var ${id}a=document.createElement('span');${id}a.style.flex='${g1} 0 0';` +
-      `var ${id}b=document.createElement('span');${id}b.style.flex='${g2} 0 0';` +
-      `var ${id}c=document.createElement('span');${id}c.style.flex='${g3} 0 0';` +
-      `${id}.appendChild(${id}a);${id}.appendChild(${id}b);${id}.appendChild(${id}c);document.body.appendChild(${id});` +
-      `var ${id}r=Math.round(${id}a.getBoundingClientRect().width*100)/100;${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // --- margin collapse ---
-  pool.push(() => {
-    const m1 = 10 + rnd(50), m2 = 10 + rnd(50), bh = 15 + rnd(40);
-    const answer = Math.max(m1, m2) + bh;
-    const id = "_m" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='position:absolute;visibility:hidden;top:-9999px;width:100px';` +
-      `var ${id}a=document.createElement('div');${id}a.style.cssText='height:${bh}px;margin-bottom:${m1}px';` +
-      `var ${id}b=document.createElement('div');${id}b.style.cssText='height:${bh}px;margin-top:${m2}px';` +
-      `${id}.appendChild(${id}a);${id}.appendChild(${id}b);document.body.appendChild(${id});` +
-      `var ${id}r=Math.round(${id}b.getBoundingClientRect().top-${id}.getBoundingClientRect().top);${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // --- text-align center offset ---
-  pool.push(() => {
-    const tw = 150 + rnd(350), iw = 20 + rnd(100);
-    const answer = Math.round((tw - iw) / 2);
-    const id = "_t" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='width:${tw}px;text-align:center;font-size:0;position:absolute;visibility:hidden;top:-9999px';` +
-      `var ${id}a=document.createElement('span');${id}a.style.cssText='display:inline-block;width:${iw}px;height:10px';` +
-      `${id}.appendChild(${id}a);document.body.appendChild(${id});` +
-      `var ${id}r=Math.round(${id}a.getBoundingClientRect().left-${id}.getBoundingClientRect().left);${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // --- box-sizing border-box width ---
-  pool.push(() => {
-    const w = 100 + rnd(300), pad = 5 + rnd(30), bord = 1 + rnd(5);
-    const answer = w;
-    const id = "_b" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='box-sizing:border-box;width:${w}px;padding:0 ${pad}px;border:${bord}px solid transparent;position:absolute;visibility:hidden;top:-9999px;height:10px';` +
-      `document.body.appendChild(${id});var ${id}r=Math.round(${id}.getBoundingClientRect().width);${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // --- absolute positioning offset ---
-  pool.push(() => {
-    const pw = 200 + rnd(400), left = 10 + rnd(100), cw = 30 + rnd(80);
-    const answer = left;
-    const id = "_a" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='position:absolute;width:${pw}px;height:100px;visibility:hidden;top:-9999px';` +
-      `var ${id}a=document.createElement('div');${id}a.style.cssText='position:absolute;left:${left}px;width:${cw}px;height:10px';` +
-      `${id}.appendChild(${id}a);document.body.appendChild(${id});` +
-      `var ${id}r=Math.round(${id}a.getBoundingClientRect().left-${id}.getBoundingClientRect().left);${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // --- padding computed from percentage ---
-  pool.push(() => {
-    const pw = 200 + rnd(400), pct = 5 + rnd(20);
-    const answer = Math.round(pw * pct / 100);
-    const id = "_p" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='width:${pw}px;position:absolute;visibility:hidden;top:-9999px';` +
-      `var ${id}a=document.createElement('div');${id}a.style.cssText='padding-left:${pct}%';` +
-      `${id}.appendChild(${id}a);document.body.appendChild(${id});` +
-      `var ${id}r=Math.round(parseFloat(getComputedStyle(${id}a).paddingLeft));${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // --- min-width constraint ---
-  pool.push(() => {
-    const minw = 100 + rnd(200), setw = 20 + rnd(60);
-    const answer = Math.max(minw, setw);
-    const id = "_n" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='width:${setw}px;min-width:${minw}px;height:10px;position:absolute;visibility:hidden;top:-9999px';` +
-      `document.body.appendChild(${id});var ${id}r=Math.round(${id}.getBoundingClientRect().width);${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // --- max-width constraint ---
-  pool.push(() => {
-    const maxw = 50 + rnd(100), setw = 200 + rnd(300);
-    const answer = Math.min(maxw, setw);
-    const id = "_x" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='width:${setw}px;max-width:${maxw}px;height:10px;position:absolute;visibility:hidden;top:-9999px';` +
-      `document.body.appendChild(${id});var ${id}r=Math.round(${id}.getBoundingClientRect().width);${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // --- inline-block wrapping (second line offset) ---
-  pool.push(() => {
-    const pw = 100 + rnd(100), iw = Math.floor(pw / 2) + 1 + rnd(30);
-    const ih = 10 + rnd(20);
-    // Two inline-blocks wider than parent: second wraps to next line
-    const answer = ih;
-    const id = "_w" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='width:${pw}px;font-size:0;position:absolute;visibility:hidden;top:-9999px';` +
-      `var ${id}a=document.createElement('span');${id}a.style.cssText='display:inline-block;width:${iw}px;height:${ih}px';` +
-      `var ${id}b=document.createElement('span');${id}b.style.cssText='display:inline-block;width:${iw}px;height:${ih}px';` +
-      `${id}.appendChild(${id}a);${id}.appendChild(${id}b);document.body.appendChild(${id});` +
-      `var ${id}r=Math.round(${id}b.getBoundingClientRect().top-${id}a.getBoundingClientRect().top);${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // --- flex order: reordering doesn't change DOM getBoundingClientRect ---
-  pool.push(() => {
-    const fw = 300 + rnd(200);
-    const cw1 = 50 + rnd(50), cw2 = 50 + rnd(50);
-    const answer = cw2;
-    const id = "_o" + rnd(99999);
-    const code =
-      `var ${id}=document.createElement('div');${id}.style.cssText='display:flex;width:${fw}px;position:absolute;visibility:hidden;top:-9999px';` +
-      `var ${id}a=document.createElement('div');${id}a.style.cssText='order:2;width:${cw1}px;height:10px';` +
-      `var ${id}b=document.createElement('div');${id}b.style.cssText='order:1;width:${cw2}px;height:10px';` +
-      `${id}.appendChild(${id}a);${id}.appendChild(${id}b);document.body.appendChild(${id});` +
-      `var ${id}r=Math.round(${id}a.getBoundingClientRect().left-${id}.getBoundingClientRect().left);${id}.remove();`;
-    return { code, result: `${id}r`, answer };
-  });
-
-  // Pick 3-5 challenges randomly from the pool
-  const count = 3 + rnd(3);
-  const picked = shuffle(rnd, pool).slice(0, count);
-  const parts = picked.map(fn => fn());
-  const answers = parts.map(p => p.answer);
-  const body = parts.map(p => p.code).join("");
-  const ret = parts.map(p => p.result).join(",");
-  const code = `(function(){${body}return [${ret}]})()`;
-
-  return { code, answer: answers };
-}
-
-/** Check a CSS challenge answer. Returns the number of wrong values. */
-export function wrongCSS(expected, got) {
-  if (!Array.isArray(got) || got.length !== expected.length) return expected.length;
-  let wrong = 0;
-  for (let i = 0; i < expected.length; i++) {
-    // Tolerance of 5 matches the layout probe. Privacy browsers (Brave,
-    // Camoufox) add sub-pixel noise to getBoundingClientRect as an
-    // anti-fingerprinting measure; a real engine is still within 5px.
-    if (typeof got[i] !== "number" || Math.abs(got[i] - expected[i]) > TOLERANCE) wrong++;
-  }
-  return wrong;
 }
 
 /** How many of the boxes a client measured are wrong. `null`: not even an answer. */
@@ -514,11 +273,9 @@ function transform(rnd, css, w, h) {
 // Each gets the container's content box, `I` along the text and `B` across it.
 
 // Flexible lengths, lines, order, alignment, gap and cross-axis distribution.
-function flex({ rnd, css, item, I, B, wm }) {
+function flex({ rnd, css, item, I, B }) {
   const column = rnd(3) === 0, back = rnd(3) === 0, wrap = !column && rnd(2) === 0, up = wrap && rnd(3) === 0;
   const [M, C] = column ? [B, I] : [I, B];
-  // Whether the main axis is horizontal: row in horizontal writing, or column in vertical writing.
-  const mainH = (wm === 0) !== column;
   css.put("display", "flex");
   css.put("flex-direction", (column ? "column" : "row") + (back ? "-reverse" : ""));
 
@@ -545,14 +302,12 @@ function flex({ rnd, css, item, I, B, wm }) {
   const n = 3;
   const items = Array.from({ length: n }, (_, at) => {
     const base = Math.round(M * (0.08 + rnd(wrap ? 40 : 28) / 100));
-    const pad = rnd(2) === 0 ? Math.round(M * (1 + rnd(4)) / 100) : 0;
-    const it = { at, order: rnd(3) - 1, base, grow: grows ? rnd(4) : 0, shrink: justify ? 1 + rnd(3) : rnd(3), before: rnd(3) ? 0 : Math.round((M * rnd(10)) / 100), max: Infinity, min: 0, cross: 0, align: 0, autoEnd: false, pad };
-    if (pad) it.base = Math.max(it.base, pad * 2 + 4);
+    const it = { at, order: rnd(3) - 1, base, grow: grows ? rnd(4) : 0, shrink: justify ? 1 + rnd(3) : rnd(3), before: rnd(3) ? 0 : Math.round((M * rnd(10)) / 100), max: Infinity, min: 0, cross: 0, align: 0, autoEnd: false };
     if (it.grow && rnd(3) === 0) it.max = base + rnd(40);
     if (it.shrink && !it.grow && rnd(3) === 0) it.min = Math.round(base * (0.4 + rnd(40) / 100));
 
     else if (wrap || rnd(2)) { it.cross = Math.round(C * (0.15 + rnd(25) / 100)); it.align = rnd(4); }
-    if (!justify && !wrap && !it.aspectW && rnd(5) === 0) it.autoEnd = true;
+    if (!justify && !wrap && rnd(5) === 0) it.autoEnd = true;
     return it;
   });
 
@@ -585,7 +340,6 @@ function flex({ rnd, css, item, I, B, wm }) {
     const line = lines[li];
     const gaps = mainGap * Math.max(0, line.length - 1);
     resolve(line, M - gaps);
-    for (const it of line) if (it.aspectW) it.cross = Math.round(mainH ? it.size * (it.aspectH / it.aspectW) : it.size * (it.aspectW / it.aspectH));
     const height = lineHeights[li];
     const free = Math.max(0, M - line.reduce((s, it) => s + it.size + it.before, 0) - gaps), k = line.length;
     const autoCount = line.filter((it) => it.autoEnd).length;
@@ -625,8 +379,7 @@ function flex({ rnd, css, item, I, B, wm }) {
     if (it.before) c.size(side, it.before, I);
     if (it.max < Infinity) c.size(column ? "max-block-size" : "max-inline-size", it.max, M);
     if (it.min) c.size(column ? "min-block-size" : "min-inline-size", it.min, M);
-    if (it.aspectW) c.put("aspect-ratio", `${it.aspectW} / ${it.aspectH}`);
-    else if (it.cross) c.size(column ? "inline-size" : "block-size", it.cross, C);
+    if (it.cross) c.size(column ? "inline-size" : "block-size", it.cross, C);
     if (it.align) c.put("align-self", ["", "flex-start", "center", "flex-end"][it.align]);
     if (it.autoEnd) { const aeSide = column ? (back ? "margin-block-start" : "margin-block-end") : back ? "margin-inline-start" : "margin-inline-end"; c.put(aeSide, "auto"); }
   }

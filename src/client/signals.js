@@ -250,8 +250,6 @@ export async function collectSignals(cfg, worker) {
     chr: safe(() => typeof w.chrome === "object" && w.chrome !== null, false),
     all: htmlDDA(),
     box: safe(() => measure(cfg.d), null),
-    xr: safe(() => cfg.xc ? eval(cfg.xc) : null, null),
-    cr: safe(() => cfg.cc ? eval(cfg.cc) : null, null),
     eng: engine([null]),
     fr: safe(() => w.self !== w.top, true),
     // [pointer:fine, hover:hover, any-pointer:none]: headless has no pointing device at all.

@@ -68,47 +68,6 @@ import { b64u, post, shutdown, solve, unb64u, warmup } from "./solver.js";
     return;
   }
 
-  function runTurnstile(ts) {
-    return new Promise((resolve, reject) => {
-      const container = document.createElement("div");
-      container.style.cssText = "display:flex;justify-content:center;margin-top:16px";
-      const host = document.createElement("div");
-      const shadow = host.attachShadow({ mode: "closed" });
-      const frame = document.createElement("iframe");
-      frame.src = `${cfg.p}/ts/w?k=${encodeURIComponent(ts.k)}&pfx=${encodeURIComponent(cfg.p)}`;
-      frame.style.cssText = "border:none;width:250px;height:44px;background:#0b0b0c";
-      shadow.appendChild(frame);
-      container.appendChild(host);
-      const wrapper = document.createElement("div");
-      wrapper.style.cssText = "display:flex;flex-direction:column;align-items:center";
-      root.parentNode.insertBefore(wrapper, root);
-      wrapper.appendChild(root);
-      wrapper.appendChild(container);
-
-      const origin = location.origin;
-      function cleanup() {
-        clearTimeout(timer);
-        window.removeEventListener("message", handler);
-        if (wrapper.parentNode) { wrapper.parentNode.insertBefore(root, wrapper); wrapper.remove(); }
-      }
-      const timer = setTimeout(() => { cleanup(); reject(new Error("timeout")); }, 120_000);
-
-      function handler(e) {
-        if (e.origin !== origin) return;
-        if (e.data && e.data._tsFail) {
-          cleanup();
-          reject(new Error("failed"));
-          return;
-        }
-        if (e.data && e.data._tsOk && typeof e.data.cookie === "string" && !e.data.cookie.includes("\n") && !e.data.cookie.includes("\r")) {
-          cleanup();
-          resolve({ ok: true, cookie: e.data.cookie });
-        }
-      }
-      window.addEventListener("message", handler);
-    });
-  }
-
   const input = watchInput();
   const hi = warmup(cfg.p, cfg.v);
   const t0 = performance.now();
@@ -166,28 +125,6 @@ import { b64u, post, shutdown, solve, unb64u, warmup } from "./solver.js";
         shutdown();
         location.replace(data.to);
         return;
-      }
-      if (data.turnstile) {
-        input.stop();
-        say("one more step");
-        let tsOk;
-        try { tsOk = await runTurnstile(data.turnstile); } catch {}
-        if (tsOk && tsOk.ok) {
-          document.cookie = tsOk.cookie;
-          shutdown();
-          target = 1;
-          if (!raf) raf = requestAnimationFrame(tick);
-          setTimeout(() => {
-            root.dataset.s = "ok";
-            say("verified");
-            setTimeout(() => {
-              document.body.classList.add("out");
-              setTimeout(() => location.reload(), reduce ? 0 : 380);
-            }, reduce ? 0 : 520);
-          }, reduce ? 0 : 260);
-          return;
-        }
-        return fail("verification failed.", true);
       }
       if (data.retry) {
         ch = { ...data.retry, p: cfg.p, v: cfg.v };
