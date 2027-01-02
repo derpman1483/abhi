@@ -29,4 +29,4 @@ fetch("/", { method: "POST", body: JSON.stringify(answers) }).then((r) => r.text
     for (const seed of wrong.slice(0, 5)) console.log(`  seed ${seed}`);
     res.end(text);
   });
-}).listen(8788, "127.0.0.1", () => console.log("open http://localhost:8788"));
+}).listen(8788, "127.0.0.1", () => console.log("open http://localhost:8788 (Chrome and Firefox)"));

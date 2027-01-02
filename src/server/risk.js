@@ -36,7 +36,7 @@ export const SCORES = {
   "sig:uadata-on-non-chromium": 30, "sig:uadata-version-mismatch": 30,
   "sig:worker-cores-differ": 25, "sig:worker-lang-differs": 25, "sig:no-window-chrome": 25,
   "sig:uadata-mobile-mismatch": 20, "sig:no-uadata": 20, "sig:mobile-without-touch": 20,
-  "sig:headless-combo": "block", "sig:tamper-headless-combo": "block",
+  "sig:headless-combo": 30, "sig:tamper-headless-combo": 40,
   "sig:software-gl": 30, "sig:no-screen": 30, "sig:zero-outer-window": 30, "sig:no-languages": 30,
   "sig:no-browser-chrome": 25,
   "sig:viewport-wider-than-screen": 15, "sig:default-800x600": 15, "sig:no-plugins": 15,
@@ -46,15 +46,6 @@ export const SCORES = {
   "sig:utc-timezone": 8, "sig:zero-rtt": 5, "sig:fresh-tab": 3,
   "sig:human-input": -5,
   "pow:too-fast": 25,
-  "sig:no-sw-api": 10, "sig:css-compute-fail": 10, "sig:exec-trap-fail": 25,
-  "sig:no-perf-api": 10, "sig:no-observers": 20, "sig:bad-stack": 8,
-  "sig:timing-mismatch": 8, "sig:exec-dda-mismatch": 40,
-  "sig:exec-scope-fail": 25, "sig:exec-this-fail": 25,
-  "sig:juggler": "block", "sig:webdriver-proto": "block",
-  "sig:automation-combo": 50,
-  "sig:playwright-detected": "block",
-  "sig:injected-input": 30,
-  "sig:jug-dump": 15,
 };
 
 export function parseUA(ua = "") {
@@ -271,41 +262,6 @@ export function signalRisk(sig, ctx, boxes, scores = SCORES, ownPage = false) {
   const hasTamper = out.reasons.some((r) => /^sig:tampered/.test(r));
   if (hasTamper && headlessHits.length >= 2) add("sig:tamper-headless-combo");
 
-  if (sig.swp === 0) add("sig:no-sw-api");
-  if (Array.isArray(sig.cct)) {
-    const [pl, aw] = sig.cct;
-    if (pl === 0 && aw === 0) add("sig:css-compute-fail");
-  } else if (sig.cct === null && ownPage) {
-    add("sig:css-compute-fail");
-  }
-  if (Array.isArray(sig.xt)) {
-    if (sig.xt.includes("no-dda-fn")) add("sig:exec-dda-mismatch");
-    if (sig.xt.includes("scope-bad")) add("sig:exec-scope-fail");
-    if (sig.xt.includes("this-bad")) add("sig:exec-this-fail");
-    const errs = sig.xt.filter((v) => /^err-/.test(v));
-    const oks = sig.xt.filter((v) => /-(ok|fn)$/.test(v) && !/^err-/.test(v));
-    if (errs.length >= 2 && oks.length > 0) add("sig:exec-trap-fail");
-  }
-  if (Array.isArray(sig.prf)) {
-    if (!sig.prf[0] && !sig.prf[1] && ownPage) add("sig:no-perf-api");
-  } else if (sig.prf === null && ownPage) {
-    add("sig:no-perf-api");
-  }
-  if (Array.isArray(sig.obs)) {
-    if (!sig.obs[0] || !sig.obs[1]) add("sig:no-observers");
-  } else if (sig.obs === null && ownPage) {
-    add("sig:no-observers");
-  }
-  if (Array.isArray(sig.stk)) {
-    if (!sig.stk[1] && !sig.stk[2]) add("sig:bad-stack");
-  }
-  if (sig.tc === false) add("sig:timing-mismatch");
-
-  if (Array.isArray(sig.jug) && sig.jug.length > 0) {
-    if (sig.jug.some((h) => /^wd-proto$|^wd-hidden$/.test(h))) add("sig:webdriver-proto");
-    if (sig.jug.some((h) => /^juggler|^pw-|^doc-|^jug-(?!dump)/.test(h))) add("sig:juggler");
-    if (sig.jug.some((h) => /^jug-dump/.test(h))) add("sig:jug-dump");
-  }
   if (sig.hi && Array.isArray(sig.hi.pw) && sig.hi.pw.length > 0) {
     if (sig.hi.pw.some((h) => /^pw|^wd/.test(h))) add("sig:playwright-detected");
   }

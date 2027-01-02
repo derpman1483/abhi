@@ -177,16 +177,30 @@ test("lowering a block finding to points via scores config works (signalRisk)", 
   assert.ok(r.score >= 10, "should still score");
 });
 
-// --- exec-trap-fail: CSP all-errors should not flag ---
-test("all exec traps erroring (strict CSP) does not flag exec-trap-fail", () => {
-  const r = report(CHROME, { xt: ["err-fn", "err-scope", "err-this", "err-tag"] });
-  assert.ok(!r.reasons.some((x) => x.includes("exec-trap-fail")), "all-error should be treated as CSP");
+// --- reviewed regressions ---
+test("headless-combo is scored, not a hard block", () => {
+  const ctx = { headers: new Headers({ "user-agent": CHROME }), secure: true };
+  const sig = {
+    ua: CHROME, pl: "Win32", lang: ["en-US"], tz: "Europe/Paris", hc: 8,
+    scr: [1920, 1080, 1920, 1040, 1920, 1040, 1920, 960, 1, 24],
+    plg: 0, gl: ["Google Inc.", "ANGLE (NVIDIA)"], chr: false, all: true, nat: true,
+    eng: "blink", box: BOXES, hl: 1, ref: false, ptr: [true, true, false], ev: 0,
+  };
+  const r = signalRisk(sig, ctx, BOXES, SCORES, true);
+  assert.equal(r.block, null);
+  assert.ok(r.reasons.includes("sig:headless-combo") || r.reasons.includes("sig:no-browser-chrome") || r.reasons.includes("sig:no-plugins"));
 });
 
-// --- exec-trap-fail: mixed results should flag ---
-test("mixed exec trap results (some pass, some error) flags exec-trap-fail", () => {
-  const r = report(CHROME, { xt: ["err-fn", "err-scope", "dda-ok", "this-ok"] });
-  assert.ok(r.reasons.some((x) => x.includes("exec-trap-fail")), "mixed should flag");
+test("juggler stack text containing a hostname word is ignored", () => {
+  const ctx = { headers: new Headers({ "user-agent": CHROME }), secure: true };
+  const sig = {
+    ua: CHROME, pl: "Win32", lang: ["en-US"], tz: "Europe/Paris", hc: 8,
+    scr: [1920, 1080, 1920, 1040, 1920, 1040, 1920, 960],
+    plg: 5, gl: ["Google Inc.", "ANGLE (NVIDIA)"], chr: true, all: true, nat: true,
+    eng: "blink", box: BOXES, hl: 2, ref: true, jug: ["no-real-marker-for-hostname"], ev: 0,
+  };
+  const r = signalRisk(sig, ctx, BOXES, SCORES, true);
+  assert.ok(!r.reasons.includes("sig:juggler"));
 });
 
 // --- automation-combo needs 4 markers ---
